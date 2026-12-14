@@ -12,6 +12,44 @@ export interface User {
   createdAt: string;
 }
 
+/** Definições de chat/pedidos de uma rádio (editáveis pelo dono no painel). */
+export interface RadioSettings {
+  chatEnabled: boolean;
+  /** Anunciar no chat cada música que começa a tocar. */
+  chatAnnounceNowPlaying: boolean;
+  /** Anunciar no chat quando um pedido toca / locutor entra no ar. */
+  chatAnnounceRequests: boolean;
+  /** Permitir links nas mensagens de ouvintes/convidados. */
+  chatAllowLinks: boolean;
+  /** Palavras/frases bloqueadas (substituídas por ***). */
+  chatWordFilter: string[];
+  /** Dias de retenção do histórico de chat (0 = guardar sempre). */
+  chatRetentionDays: number;
+  requestsEnabled: boolean;
+  /** Exigir conta registada para pedir músicas. */
+  requestsRequireAuth: boolean;
+  /** Segundos mínimos entre pedidos do mesmo ouvinte/IP. */
+  requestCooldownSeconds: number;
+  /** Máximo de pedidos por hora por ouvinte/IP. */
+  requestMaxPerHour: number;
+  /** Não pedir faixa tocada/pedida nos últimos N minutos (0 = sem regra). */
+  requestRecentBlockMinutes: number;
+}
+
+export const DEFAULT_RADIO_SETTINGS: RadioSettings = {
+  chatEnabled: true,
+  chatAnnounceNowPlaying: false,
+  chatAnnounceRequests: true,
+  chatAllowLinks: false,
+  chatWordFilter: [],
+  chatRetentionDays: 30,
+  requestsEnabled: true,
+  requestsRequireAuth: false,
+  requestCooldownSeconds: 120,
+  requestMaxPerHour: 5,
+  requestRecentBlockMinutes: 60,
+};
+
 export interface Radio {
   id: string;
   ownerId: string;
@@ -39,6 +77,8 @@ export interface Radio {
   currentArtist: string | null;
   currentCoverUrl: string | null;
   listeners: number;
+  /** Chat/pedidos: moderação, regras e anúncios (Fase 3/4). */
+  settings: RadioSettings;
   createdAt: string;
   updatedAt: string;
 }
@@ -56,6 +96,9 @@ export interface NowPlaying {
   streamUrl: string;
   /** true quando o processo AutoDJ da rádio está a correr. */
   onAir: boolean;
+  chatEnabled: boolean;
+  requestsEnabled: boolean;
+  requestsRequireAuth: boolean;
 }
 
 export type StreamState = 'stopped' | 'starting' | 'running' | 'restarting' | 'error';
@@ -199,24 +242,110 @@ export interface DjSession {
   durationSeconds: number | null;
 }
 
+export type SongRequestStatus =
+  | 'pending'
+  | 'queued'
+  | 'playing'
+  | 'played'
+  | 'rejected'
+  | 'expired';
+
 export interface SongRequest {
   id: string;
   radioId: string;
   trackId: string | null;
+  /** Título/artista denormalizados (a faixa pode ser apagada depois). */
+  trackTitle: string | null;
+  trackArtist: string | null;
   requestedBy: string;
+  /** Conta registada que pediu (null = convidado). */
+  requestedByUserId: string | null;
+  /** Hash de quem pediu (conta ou IP+nome) para cooldown/limites. */
+  requesterKey: string | null;
   dedication: string | null;
-  status: 'pending' | 'queued' | 'played' | 'rejected';
+  status: SongRequestStatus;
   createdAt: string;
+  updatedAt: string;
+  playedAt: string | null;
 }
+
+/** Cargo no chat da rádio (cor do nome, estilo xat.com). */
+export type ChatRole = 'admin' | 'dono' | 'moderador' | 'locutor' | 'ouvinte' | 'convidado';
 
 export interface ChatMessage {
   id: string;
   radioId: string;
   authorName: string;
-  authorRole: UserRole;
+  authorRole: ChatRole;
+  /** Conta registada do autor (null = convidado/sistema). */
+  authorId: string | null;
+  /** Cor do avatar (iniciais sobre fundo colorido). */
+  avatarColor: string;
   body: string;
+  /** Mensagem automática (locutor no ar, pedido a tocar, a tocar agora). */
+  isSystem: boolean;
+  /** Nomes mencionados com @nome (destaque no cliente). */
+  mentions: string[];
+  /** Apagada pela moderação (corpo substituído, registo mantido). */
+  deleted: boolean;
   createdAt: string;
 }
+
+/** Moderador de chat atribuído pelo dono da rádio. */
+export interface ChatModerator {
+  id: string;
+  radioId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  createdAt: string;
+}
+
+/** Silêncio temporário ou banimento de chat (por conta e/ou IP). */
+export interface ChatSanction {
+  id: string;
+  radioId: string;
+  kind: 'mute' | 'ban';
+  userId: string | null;
+  ip: string | null;
+  name: string | null;
+  reason: string | null;
+  /** null = permanente (ban) / até ser levantado. */
+  expiresAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** Quem está na sala de chat (presença em tempo real). */
+export interface ChatPresenceEntry {
+  name: string;
+  role: ChatRole;
+  avatarColor: string;
+  userId: string | null;
+}
+
+/** Faixa tal como aparece na pesquisa pública de pedidos. */
+export interface PublicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string | null;
+  coverUrl: string | null;
+  durationSeconds: number | null;
+}
+
+/* ---------- Eventos WebSocket (salas por rádio: /ws?slug=<slug>) ---------- */
+
+export type RealtimeEvent =
+  | { type: 'hello'; slug: string; you: ChatPresenceEntry; presence: ChatPresenceEntry[] }
+  | { type: 'now-playing'; nowPlaying: NowPlaying }
+  | { type: 'chat-history'; messages: ChatMessage[] }
+  | { type: 'chat-message'; message: ChatMessage }
+  | { type: 'chat-deleted'; messageId: string }
+  | { type: 'presence'; presence: ChatPresenceEntry[] }
+  | { type: 'requests'; requests: SongRequest[] }
+  | { type: 'error'; error: string }
+  | { type: 'pong' };
 
 export const BITRATE_OPTIONS = [64, 96, 128, 192, 256, 320] as const;
 export const RESERVED_SLUGS = ['admin', 'api', 'login', 'radio', 'radios', 'dashboard', 'health'];

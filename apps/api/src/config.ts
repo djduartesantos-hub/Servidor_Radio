@@ -15,6 +15,16 @@ export interface Config {
     /** Tamanho máximo de uma capa enviada manualmente (MB). */
     maxCoverMb: number;
   };
+  realtime: {
+    /** Heartbeat WebSocket (ping/pong) em ms; 0 desliga. */
+    heartbeatMs: number;
+    /** Máximo de ligações WS simultâneas por IP. */
+    maxConnectionsPerIp: number;
+    /** Máximo de mensagens de chat por minuto por ligação/IP. */
+    chatMessagesPerMinute: number;
+    /** Primeira porta telnet do Liquidsoap (fila de pedidos), uma por rádio. */
+    requestTelnetBasePort: number;
+  };
   icecast: {
     host: string;
     port: number;
@@ -72,6 +82,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       maxFileMb: Number(env.UPLOAD_MAX_FILE_MB ?? 50),
       maxFiles: Number(env.UPLOAD_MAX_FILES ?? 50),
       maxCoverMb: Number(env.UPLOAD_MAX_COVER_MB ?? 5),
+    },
+    realtime: {
+      heartbeatMs: Number(env.WS_HEARTBEAT_MS ?? 30000),
+      maxConnectionsPerIp: Number(env.WS_MAX_CONNECTIONS_PER_IP ?? 20),
+      chatMessagesPerMinute: Number(env.CHAT_MESSAGES_PER_MINUTE ?? 20),
+      requestTelnetBasePort: Number(env.REQUEST_TELNET_BASE_PORT ?? 18001),
     },
     icecast: {
       host: env.ICECAST_HOST ?? '127.0.0.1',
