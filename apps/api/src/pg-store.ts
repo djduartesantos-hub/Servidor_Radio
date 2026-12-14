@@ -12,6 +12,14 @@ import type {
   Radio,
   SongRequest,
   Track,
+  Invoice,
+  Payment,
+  Plan,
+  PmBlock,
+  PrivateMessage,
+  Programme,
+  RadioDomain,
+  Subscription,
 } from '@servidor-radio/shared';
 import {
   normalizeChatMessage,
@@ -20,6 +28,8 @@ import {
   normalizeRadio,
   normalizeRequest,
   normalizeTrack,
+  normalizePlan,
+  normalizeUser,
   type LoginAttempt,
   type RadioDjRecord,
   type Store,
@@ -41,7 +51,7 @@ function fromRow<T>(row: Row): T {
 }
 
 /** Colunas JSONB: o node-pg não serializa arrays de objetos como JSON. */
-const JSON_COLUMNS = new Set(['rotation', 'schedules', 'settings', 'mentions']);
+const JSON_COLUMNS = new Set(['rotation', 'schedules', 'settings', 'mentions', 'limits', 'resellerLimits']);
 const dbValue = (key: string, value: unknown) =>
   JSON_COLUMNS.has(key) && value !== null && value !== undefined ? JSON.stringify(value) : value;
 
@@ -106,14 +116,23 @@ export class PgStore implements Store {
     const { rows } = await this.pool.query('SELECT COUNT(*)::int AS total FROM users');
     return Number(rows[0]?.total ?? 0);
   }
-  createUser(input: Omit<UserRecord, 'id' | 'createdAt'>) {
-    return this.insert<UserRecord>('users', { ...input });
+  async createUser(input: Parameters<Store['createUser']>[0]) {
+    return normalizeUser(await this.insert<UserRecord>('users', { ...input }));
   }
-  findUserByEmail(email: string) {
-    return this.one<UserRecord>('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+  async listUsers() {
+    return (await this.many<UserRecord>('SELECT * FROM users ORDER BY created_at', [])).map(normalizeUser);
   }
-  findUserById(id: string) {
-    return this.one<UserRecord>('SELECT * FROM users WHERE id = $1', [id]);
+  async updateUser(id: string, patch: Partial<UserRecord>) {
+    const user = await this.update<UserRecord>('users', id, { ...patch });
+    return user ? normalizeUser(user) : null;
+  }
+  async findUserByEmail(email: string) {
+    const user = await this.one<UserRecord>('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+    return user ? normalizeUser(user) : null;
+  }
+  async findUserById(id: string) {
+    const user = await this.one<UserRecord>('SELECT * FROM users WHERE id = $1', [id]);
+    return user ? normalizeUser(user) : null;
   }
   async createRadio(input: Omit<Radio, 'id' | 'createdAt' | 'updatedAt'>) {
     return normalizeRadio(await this.insert<Radio>('radios', { ...input }));
@@ -547,4 +566,147 @@ export class PgStore implements Store {
       [radioIds, fromIso, toIso],
     );
   }
+  /* Comercial, domínios, grelha e PMs (Fase 6) */
+  async listPlans() {
+    return (await this.many<Plan>('SELECT * FROM plans ORDER BY created_at', [])).map(normalizePlan);
+  }
+  async createPlan(input: Omit<Plan, 'id' | 'createdAt' | 'updatedAt'>) {
+    return normalizePlan(await this.insert<Plan>('plans', { ...input }));
+  }
+  async findPlanById(id: string) {
+    const plan = await this.one<Plan>('SELECT * FROM plans WHERE id = $1', [id]);
+    return plan ? normalizePlan(plan) : null;
+  }
+  async updatePlan(id: string, patch: Partial<Plan>) {
+    const plan = await this.update<Plan>('plans', id, { ...patch }, true);
+    return plan ? normalizePlan(plan) : null;
+  }
+  async deletePlan(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM plans WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  listSubscriptions() {
+    return this.many<Subscription>('SELECT * FROM subscriptions ORDER BY created_at', []);
+  }
+  createSubscription(input: Omit<Subscription, 'id' | 'createdAt' | 'updatedAt'>) {
+    return this.insert<Subscription>('subscriptions', { ...input });
+  }
+  findSubscriptionById(id: string) {
+    return this.one<Subscription>('SELECT * FROM subscriptions WHERE id = $1', [id]);
+  }
+  findSubscriptionByUser(userId: string) {
+    return this.one<Subscription>(
+      'SELECT * FROM subscriptions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1', [userId]);
+  }
+  updateSubscription(id: string, patch: Partial<Subscription>) {
+    return this.update<Subscription>('subscriptions', id, { ...patch }, true);
+  }
+  listInvoices() {
+    return this.many<Invoice>('SELECT * FROM invoices ORDER BY number', []);
+  }
+  /** Número sequencial sem buracos: contador com lock de linha, na mesma transação. */
+  async createInvoice(input: Omit<Invoice, 'id' | 'number' | 'createdAt' | 'updatedAt'>) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        'UPDATE invoice_counter SET value = value + 1 WHERE id = 1 RETURNING value');
+      const number = Number(rows[0].value);
+      const entries = Object.entries({ ...input, number }).filter(([, v]) => v !== undefined);
+      const columns = entries.map(([k]) => snake(k));
+      const placeholders = entries.map((_, i) => `$${i + 1}`);
+      const inserted = await client.query(
+        `INSERT INTO invoices (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`,
+        entries.map(([k, v]) => dbValue(k, v)));
+      await client.query('COMMIT');
+      return fromRow<Invoice>(inserted.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  findInvoiceById(id: string) {
+    return this.one<Invoice>('SELECT * FROM invoices WHERE id = $1', [id]);
+  }
+  updateInvoice(id: string, patch: Partial<Invoice>) {
+    const { number: _n, ...rest } = patch;
+    return this.update<Invoice>('invoices', id, { ...rest }, true);
+  }
+  listPayments() {
+    return this.many<Payment>('SELECT * FROM payments ORDER BY created_at', []);
+  }
+  createPayment(input: Omit<Payment, 'id' | 'createdAt'>) {
+    return this.insert<Payment>('payments', { ...input });
+  }
+  listDomains(radioId?: string) {
+    return radioId
+      ? this.many<RadioDomain>('SELECT * FROM radio_domains WHERE radio_id = $1 ORDER BY created_at', [radioId])
+      : this.many<RadioDomain>('SELECT * FROM radio_domains ORDER BY created_at', []);
+  }
+  createDomain(input: Omit<RadioDomain, 'id' | 'createdAt' | 'updatedAt'>) {
+    return this.insert<RadioDomain>('radio_domains', { ...input, domain: input.domain.toLowerCase() });
+  }
+  findDomainById(id: string) {
+    return this.one<RadioDomain>('SELECT * FROM radio_domains WHERE id = $1', [id]);
+  }
+  findDomainByName(domain: string) {
+    return this.one<RadioDomain>('SELECT * FROM radio_domains WHERE domain = $1', [domain.toLowerCase()]);
+  }
+  updateDomain(id: string, patch: Partial<RadioDomain>) {
+    return this.update<RadioDomain>('radio_domains', id, { ...patch }, true);
+  }
+  async deleteDomain(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM radio_domains WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  listProgrammes(radioId: string) {
+    return this.many<Programme>(
+      'SELECT * FROM programmes WHERE radio_id = $1 ORDER BY day_of_week, start_time', [radioId]);
+  }
+  createProgramme(input: Omit<Programme, 'id' | 'createdAt' | 'updatedAt'>) {
+    return this.insert<Programme>('programmes', { ...input });
+  }
+  findProgrammeById(id: string) {
+    return this.one<Programme>('SELECT * FROM programmes WHERE id = $1', [id]);
+  }
+  updateProgramme(id: string, patch: Partial<Programme>) {
+    return this.update<Programme>('programmes', id, { ...patch }, true);
+  }
+  async deleteProgramme(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM programmes WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  createPrivateMessage(input: Omit<PrivateMessage, 'id' | 'createdAt'>) {
+    return this.insert<PrivateMessage>('private_messages', { ...input });
+  }
+  findPrivateMessageById(id: string) {
+    return this.one<PrivateMessage>('SELECT * FROM private_messages WHERE id = $1', [id]);
+  }
+  updatePrivateMessage(id: string, patch: Partial<PrivateMessage>) {
+    return this.update<PrivateMessage>('private_messages', id, { ...patch });
+  }
+  listPrivateMessages(radioId: string) {
+    return this.many<PrivateMessage>(
+      'SELECT * FROM private_messages WHERE radio_id = $1 ORDER BY created_at', [radioId]);
+  }
+  listPmBlocks(radioId: string, userId: string) {
+    return this.many<PmBlock>(
+      'SELECT * FROM pm_blocks WHERE radio_id = $1 AND user_id = $2', [radioId, userId]);
+  }
+  async createPmBlock(input: Omit<PmBlock, 'id' | 'createdAt'>) {
+    const { rows } = await this.pool.query(
+      `INSERT INTO pm_blocks (radio_id, user_id, blocked_user_id) VALUES ($1,$2,$3)
+       ON CONFLICT (radio_id, user_id, blocked_user_id) DO UPDATE SET user_id = EXCLUDED.user_id
+       RETURNING *`, [input.radioId, input.userId, input.blockedUserId]);
+    return fromRow<PmBlock>(rows[0]);
+  }
+  async deletePmBlock(radioId: string, userId: string, blockedUserId: string) {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM pm_blocks WHERE radio_id=$1 AND user_id=$2 AND blocked_user_id=$3',
+      [radioId, userId, blockedUserId]);
+    return (rowCount ?? 0) > 0;
+  }
+
 }

@@ -8,6 +8,14 @@ import {
   type DjSession,
   type ListenerSample,
   type SystemEvent,
+  type Invoice,
+  type Payment,
+  type Plan,
+  type PmBlock,
+  type PrivateMessage,
+  type Programme,
+  type RadioDomain,
+  type Subscription,
   type PlayHistoryEntry,
   type Playlist,
   type PlaylistTrackEntry,
@@ -39,7 +47,12 @@ export interface Store {
   /** Verifica a ligação à base de dados (página de estado). */
   ping(): Promise<boolean>;
   countUsers(): Promise<number>;
-  createUser(input: Omit<UserRecord, 'id' | 'createdAt'>): Promise<UserRecord>;
+  createUser(
+    input: Omit<UserRecord, 'id' | 'createdAt' | 'resellerId' | 'planId' | 'quotaOverride' | 'quotaOverrideBy' | 'quotaOverrideAt' | 'resellerLimits'> &
+      Partial<Pick<UserRecord, 'resellerId' | 'planId' | 'quotaOverride' | 'quotaOverrideBy' | 'quotaOverrideAt' | 'resellerLimits'>>,
+  ): Promise<UserRecord>;
+  listUsers(): Promise<UserRecord[]>;
+  updateUser(id: string, patch: Partial<UserRecord>): Promise<UserRecord | null>;
   findUserByEmail(email: string): Promise<UserRecord | null>;
   findUserById(id: string): Promise<UserRecord | null>;
   createRadio(input: Omit<Radio, 'id' | 'createdAt' | 'updatedAt'>): Promise<Radio>;
@@ -132,9 +145,65 @@ export interface Store {
   listPlayHistoryInPeriod(radioIds: string[], fromIso: string, toIso: string): Promise<PlayHistoryEntry[]>;
   listRequestsInPeriod(radioIds: string[], fromIso: string, toIso: string): Promise<SongRequest[]>;
   listDjSessionsInPeriod(radioIds: string[], fromIso: string, toIso: string): Promise<DjSession[]>;
+  /* Comercial, domínios, grelha e PMs (Fase 6) */
+  listPlans(): Promise<Plan[]>;
+  createPlan(input: Omit<Plan, 'id' | 'createdAt' | 'updatedAt'>): Promise<Plan>;
+  findPlanById(id: string): Promise<Plan | null>;
+  updatePlan(id: string, patch: Partial<Plan>): Promise<Plan | null>;
+  deletePlan(id: string): Promise<boolean>;
+  listSubscriptions(): Promise<Subscription[]>;
+  createSubscription(input: Omit<Subscription, 'id' | 'createdAt' | 'updatedAt'>): Promise<Subscription>;
+  findSubscriptionById(id: string): Promise<Subscription | null>;
+  findSubscriptionByUser(userId: string): Promise<Subscription | null>;
+  updateSubscription(id: string, patch: Partial<Subscription>): Promise<Subscription | null>;
+  listInvoices(): Promise<Invoice[]>;
+  /** Atribui o número sequencial atomicamente (sem buracos). */
+  createInvoice(input: Omit<Invoice, 'id' | 'number' | 'createdAt' | 'updatedAt'>): Promise<Invoice>;
+  findInvoiceById(id: string): Promise<Invoice | null>;
+  updateInvoice(id: string, patch: Partial<Invoice>): Promise<Invoice | null>;
+  listPayments(): Promise<Payment[]>;
+  createPayment(input: Omit<Payment, 'id' | 'createdAt'>): Promise<Payment>;
+  listDomains(radioId?: string): Promise<RadioDomain[]>;
+  createDomain(input: Omit<RadioDomain, 'id' | 'createdAt' | 'updatedAt'>): Promise<RadioDomain>;
+  findDomainById(id: string): Promise<RadioDomain | null>;
+  findDomainByName(domain: string): Promise<RadioDomain | null>;
+  updateDomain(id: string, patch: Partial<RadioDomain>): Promise<RadioDomain | null>;
+  deleteDomain(id: string): Promise<boolean>;
+  listProgrammes(radioId: string): Promise<Programme[]>;
+  createProgramme(input: Omit<Programme, 'id' | 'createdAt' | 'updatedAt'>): Promise<Programme>;
+  findProgrammeById(id: string): Promise<Programme | null>;
+  updateProgramme(id: string, patch: Partial<Programme>): Promise<Programme | null>;
+  deleteProgramme(id: string): Promise<boolean>;
+  createPrivateMessage(input: Omit<PrivateMessage, 'id' | 'createdAt'>): Promise<PrivateMessage>;
+  findPrivateMessageById(id: string): Promise<PrivateMessage | null>;
+  updatePrivateMessage(id: string, patch: Partial<PrivateMessage>): Promise<PrivateMessage | null>;
+  listPrivateMessages(radioId: string): Promise<PrivateMessage[]>;
+  listPmBlocks(radioId: string, userId: string): Promise<PmBlock[]>;
+  createPmBlock(input: Omit<PmBlock, 'id' | 'createdAt'>): Promise<PmBlock>;
+  deletePmBlock(radioId: string, userId: string, blockedUserId: string): Promise<boolean>;
 }
 
 const now = () => new Date().toISOString();
+
+export function normalizeUser(user: UserRecord): UserRecord {
+  const limits = typeof user.resellerLimits === 'string'
+    ? (JSON.parse(user.resellerLimits) as UserRecord['resellerLimits'])
+    : user.resellerLimits;
+  return {
+    ...user,
+    resellerId: user.resellerId ?? null,
+    planId: user.planId ?? null,
+    quotaOverride: user.quotaOverride ?? false,
+    quotaOverrideBy: user.quotaOverrideBy ?? null,
+    quotaOverrideAt: user.quotaOverrideAt ?? null,
+    resellerLimits: limits ?? null,
+  };
+}
+
+export function normalizePlan(plan: Plan): Plan {
+  const limits = typeof plan.limits === 'string' ? (JSON.parse(plan.limits) as Plan['limits']) : plan.limits;
+  return { ...plan, limits, priceMonthlyCents: Number(plan.priceMonthlyCents), priceYearlyCents: Number(plan.priceYearlyCents) };
+}
 
 /** Preenche defaults de campos novos em registos antigos/legados. */
 export function normalizeRadio(radio: Radio): Radio {
@@ -248,6 +317,15 @@ export class MemoryStore implements Store {
   private listenerSamples: ListenerSample[] = [];
   private systemEvents: SystemEvent[] = [];
   private loginAttempts: LoginAttempt[] = [];
+  private plans = new Map<string, Plan>();
+  private subscriptions = new Map<string, Subscription>();
+  private invoices: Invoice[] = [];
+  private invoiceCounter = 0;
+  private payments: Payment[] = [];
+  private domains = new Map<string, RadioDomain>();
+  private programmes = new Map<string, Programme>();
+  private privateMessages: PrivateMessage[] = [];
+  private pmBlocks: PmBlock[] = [];
 
   async ping() {
     return true;
@@ -255,16 +333,29 @@ export class MemoryStore implements Store {
   async countUsers() {
     return this.users.size;
   }
-  async createUser(input: Omit<UserRecord, 'id' | 'createdAt'>) {
-    const user: UserRecord = { ...input, id: randomUUID(), createdAt: now() };
+  async createUser(input: Parameters<Store['createUser']>[0]) {
+    const user = normalizeUser({
+      resellerId: null, planId: null, quotaOverride: false,
+      quotaOverrideBy: null, quotaOverrideAt: null, resellerLimits: null,
+      ...input, id: randomUUID(), createdAt: now(),
+    } as UserRecord);
     this.users.set(user.id, user);
     return user;
   }
+  async listUsers() { return [...this.users.values()].map(normalizeUser); }
+  async updateUser(id: string, patch: Partial<UserRecord>) {
+    const current = this.users.get(id);
+    if (!current) return null;
+    const updated = normalizeUser({ ...current, ...patch, id });
+    this.users.set(id, updated);
+    return updated;
+  }
   async findUserByEmail(email: string) {
-    return [...this.users.values()].find((u) => u.email === email.toLowerCase()) ?? null;
+    const u=[...this.users.values()].find((x) => x.email === email.toLowerCase()); return u ? normalizeUser(u) : null;
   }
   async findUserById(id: string) {
-    return this.users.get(id) ?? null;
+    const u = this.users.get(id);
+    return u ? normalizeUser(u) : null;
   }
   async createRadio(input: Omit<Radio, 'id' | 'createdAt' | 'updatedAt'>) {
     const radio = normalizeRadio({ ...input, id: randomUUID(), createdAt: now(), updatedAt: now() });
@@ -305,6 +396,10 @@ export class MemoryStore implements Store {
     this.sanctions = this.sanctions.filter((x) => x.radioId !== id);
     this.listenerSamples = this.listenerSamples.filter((x) => x.radioId !== id);
     this.history = this.history.filter((h) => h.radioId !== id);
+    for (const d of [...this.domains.values()]) if (d.radioId === id) this.domains.delete(d.id);
+    for (const pr of [...this.programmes.values()]) if (pr.radioId === id) this.programmes.delete(pr.id);
+    this.privateMessages = this.privateMessages.filter((m) => m.radioId !== id);
+    this.pmBlocks = this.pmBlocks.filter((b) => b.radioId !== id);
     return this.radios.delete(id);
   }
   async listTracks(radioId: string) {
@@ -664,9 +759,106 @@ export class MemoryStore implements Store {
       .filter((x) => radioIds.includes(x.radioId) && x.startedAt >= fromIso && x.startedAt <= toIso)
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   }
+  /* Comercial, domínios, grelha e PMs (Fase 6) */
+  async listPlans() { return [...this.plans.values()].map(normalizePlan); }
+  async createPlan(input: Omit<Plan, 'id' | 'createdAt' | 'updatedAt'>) {
+    const plan = normalizePlan({ ...input, id: randomUUID(), createdAt: now(), updatedAt: now() });
+    this.plans.set(plan.id, plan); return plan;
+  }
+  async findPlanById(id: string) { const p=this.plans.get(id); return p?normalizePlan(p):null; }
+  async updatePlan(id: string, patch: Partial<Plan>) {
+    const cur=this.plans.get(id); if(!cur) return null;
+    const updated=normalizePlan({...cur,...patch,id,updatedAt:now()}); this.plans.set(id,updated); return updated;
+  }
+  async deletePlan(id: string) { return this.plans.delete(id); }
+  async listSubscriptions() { return [...this.subscriptions.values()]; }
+  async createSubscription(input: Omit<Subscription, 'id' | 'createdAt' | 'updatedAt'>) {
+    const sub={...input,id:randomUUID(),createdAt:now(),updatedAt:now()}; this.subscriptions.set(sub.id,sub); return sub;
+  }
+  async findSubscriptionById(id: string) { return this.subscriptions.get(id) ?? null; }
+  async findSubscriptionByUser(userId: string) {
+    return [...this.subscriptions.values()].filter(s=>s.userId===userId)
+      .sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+  }
+  async updateSubscription(id: string, patch: Partial<Subscription>) {
+    const cur=this.subscriptions.get(id); if(!cur) return null;
+    const updated={...cur,...patch,id,updatedAt:now()}; this.subscriptions.set(id,updated); return updated;
+  }
+  async listInvoices() { return [...this.invoices].sort((a,b)=>a.number-b.number); }
+  async createInvoice(input: Omit<Invoice, 'id' | 'number' | 'createdAt' | 'updatedAt'>) {
+    this.invoiceCounter += 1;
+    const invoice: Invoice={...input,number:this.invoiceCounter,id:randomUUID(),createdAt:now(),updatedAt:now()};
+    this.invoices.push(invoice); return invoice;
+  }
+  async findInvoiceById(id: string) { return this.invoices.find(i=>i.id===id) ?? null; }
+  async updateInvoice(id: string, patch: Partial<Invoice>) {
+    const idx=this.invoices.findIndex(i=>i.id===id); if(idx<0) return null;
+    const updated={...this.invoices[idx],...patch,id,number:this.invoices[idx].number,updatedAt:now()};
+    this.invoices[idx]=updated; return updated;
+  }
+  async listPayments() { return [...this.payments]; }
+  async createPayment(input: Omit<Payment, 'id' | 'createdAt'>) {
+    const payment={...input,id:randomUUID(),createdAt:now()}; this.payments.push(payment); return payment;
+  }
+  async listDomains(radioId?: string) {
+    return [...this.domains.values()].filter(d=>!radioId||d.radioId===radioId);
+  }
+  async createDomain(input: Omit<RadioDomain, 'id' | 'createdAt' | 'updatedAt'>) {
+    const domain={...input,domain:input.domain.toLowerCase(),id:randomUUID(),createdAt:now(),updatedAt:now()};
+    this.domains.set(domain.id,domain); return domain;
+  }
+  async findDomainById(id: string) { return this.domains.get(id) ?? null; }
+  async findDomainByName(domain: string) {
+    return [...this.domains.values()].find(d=>d.domain===domain.toLowerCase()) ?? null;
+  }
+  async updateDomain(id: string, patch: Partial<RadioDomain>) {
+    const cur=this.domains.get(id); if(!cur) return null;
+    const updated={...cur,...patch,id,updatedAt:now()}; this.domains.set(id,updated); return updated;
+  }
+  async deleteDomain(id: string) { return this.domains.delete(id); }
+  async listProgrammes(radioId: string) {
+    return [...this.programmes.values()].filter(p=>p.radioId===radioId)
+      .sort((a,b)=>a.dayOfWeek-b.dayOfWeek||a.startTime.localeCompare(b.startTime));
+  }
+  async createProgramme(input: Omit<Programme, 'id' | 'createdAt' | 'updatedAt'>) {
+    const programme={...input,id:randomUUID(),createdAt:now(),updatedAt:now()};
+    this.programmes.set(programme.id,programme); return programme;
+  }
+  async findProgrammeById(id: string) { return this.programmes.get(id) ?? null; }
+  async updateProgramme(id: string, patch: Partial<Programme>) {
+    const cur=this.programmes.get(id); if(!cur) return null;
+    const updated={...cur,...patch,id,updatedAt:now()}; this.programmes.set(id,updated); return updated;
+  }
+  async deleteProgramme(id: string) { return this.programmes.delete(id); }
+  async createPrivateMessage(input: Omit<PrivateMessage, 'id' | 'createdAt'>) {
+    const msg={...input,id:randomUUID(),createdAt:now()}; this.privateMessages.push(msg); return msg;
+  }
+  async findPrivateMessageById(id: string) { return this.privateMessages.find(m=>m.id===id) ?? null; }
+  async updatePrivateMessage(id: string, patch: Partial<PrivateMessage>) {
+    const idx=this.privateMessages.findIndex(m=>m.id===id); if(idx<0) return null;
+    const updated={...this.privateMessages[idx],...patch,id}; this.privateMessages[idx]=updated; return updated;
+  }
+  async listPrivateMessages(radioId: string) {
+    return this.privateMessages.filter(m=>m.radioId===radioId)
+      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+  }
+  async listPmBlocks(radioId: string, userId: string) {
+    return this.pmBlocks.filter(b=>b.radioId===radioId&&b.userId===userId);
+  }
+  async createPmBlock(input: Omit<PmBlock, 'id' | 'createdAt'>) {
+    const existing=this.pmBlocks.find(b=>b.radioId===input.radioId&&b.userId===input.userId&&b.blockedUserId===input.blockedUserId);
+    if(existing) return existing;
+    const block={...input,id:randomUUID(),createdAt:now()}; this.pmBlocks.push(block); return block;
+  }
+  async deletePmBlock(radioId: string, userId: string, blockedUserId: string) {
+    const before=this.pmBlocks.length;
+    this.pmBlocks=this.pmBlocks.filter(b=>!(b.radioId===radioId&&b.userId===userId&&b.blockedUserId===blockedUserId));
+    return this.pmBlocks.length<before;
+  }
+
 }
 
 export function publicUser(user: UserRecord): User {
-  const { passwordHash: _ignored, ...rest } = user;
+  const { passwordHash: _ignored, ...rest } = normalizeUser(user);
   return rest;
 }

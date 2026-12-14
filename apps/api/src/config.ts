@@ -64,6 +64,22 @@ export interface Config {
     /** Intervalo de backup automático (horas); 0 = só manual. */
     intervalHours: number;
   };
+  commercial: {
+    /** Dias de graça após o vencimento antes de suspender. */
+    graceDays: number;
+    /** Dias antes do vencimento para gerar fatura/lembrete. */
+    invoiceLeadDays: number;
+    /** Intervalo do ciclo de faturação (minutos; 0 desliga o timer). */
+    billingTickMinutes: number;
+    /** Segredo do webhook Stripe (vazio = webhook desativado). */
+    stripeWebhookSecret: string;
+    /** Segredo do webhook MB WAY/Ifthenpay (vazio = desativado). */
+    mbwayWebhookSecret: string;
+    /** SMTP opcional para lembretes por email (sem host, só painel). */
+    smtp: { host: string; port: number; user: string; password: string; from: string; secure: boolean };
+    /** Domínio base da plataforma, para instruções DNS dos domínios próprios. */
+    platformDomain: string;
+  };
   icecast: {
     host: string;
     port: number;
@@ -185,6 +201,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       dir: env.BACKUP_DIR ?? './backups',
       keep: Number(env.BACKUP_KEEP ?? 7),
       intervalHours: Number(env.BACKUP_INTERVAL_HOURS ?? 0),
+    },
+    commercial: {
+      graceDays: Number(env.BILLING_GRACE_DAYS ?? 7),
+      invoiceLeadDays: Number(env.BILLING_INVOICE_LEAD_DAYS ?? 3),
+      billingTickMinutes: Number(env.BILLING_TICK_MINUTES ?? 60),
+      stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? '',
+      mbwayWebhookSecret: env.MBWAY_WEBHOOK_SECRET ?? '',
+      smtp: {
+        host: env.SMTP_HOST ?? '',
+        port: Number(env.SMTP_PORT ?? 587),
+        user: env.SMTP_USER ?? '',
+        password: env.SMTP_PASSWORD ?? '',
+        from: env.SMTP_FROM ?? '',
+        secure: bool(env.SMTP_SECURE, false),
+      },
+      platformDomain: (env.PLATFORM_DOMAIN ?? 'localhost').toLowerCase(),
     },
     icecast: {
       host: env.ICECAST_HOST ?? '127.0.0.1',

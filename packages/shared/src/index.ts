@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'cliente' | 'locutor' | 'ouvinte';
+export type UserRole = 'admin' | 'revendedor' | 'cliente' | 'locutor' | 'ouvinte';
 
 export interface User {
   id: string;
@@ -9,6 +9,16 @@ export interface User {
   maxListenersPerRadio: number;
   maxBitrateKbps: number;
   maxDiskMb: number;
+  /** Revendedor que gere este cliente (null = direto da plataforma). */
+  resellerId: string | null;
+  /** Plano da subscrição atual (null = quotas legadas/manuais). */
+  planId: string | null;
+  /** Override manual do admin: quotas acima ignoram os limites do plano. */
+  quotaOverride: boolean;
+  quotaOverrideBy: string | null;
+  quotaOverrideAt: string | null;
+  /** Teto agregado de um revendedor (null para os outros papéis). */
+  resellerLimits: ResellerLimits | null;
   createdAt: string;
 }
 
@@ -84,7 +94,7 @@ export interface Radio {
 }
 
 export interface NowPlaying {
-  radio: Pick<Radio, 'slug' | 'name' | 'description' | 'logoUrl' | 'accentColor'>;
+  radio: Pick<Radio, 'id' | 'slug' | 'name' | 'description' | 'logoUrl' | 'accentColor'>;
   isLive: boolean;
   mode: 'live' | 'autodj';
   djName: string | null;
@@ -344,6 +354,8 @@ export type RealtimeEvent =
   | { type: 'chat-deleted'; messageId: string }
   | { type: 'presence'; presence: ChatPresenceEntry[] }
   | { type: 'requests'; requests: SongRequest[] }
+  | { type: 'pm-message'; message: PrivateMessage }
+  | { type: 'pm-unread'; unread: number }
   | { type: 'error'; error: string }
   | { type: 'pong' };
 
@@ -456,4 +468,203 @@ export interface HealthReport {
   }[];
   alerts: HealthAlert[];
   recentEvents: SystemEvent[];
+}
+
+/* ---------- Comercial: planos, subscrições, faturas (Fase 6) ---------- */
+/* Dinheiro SEMPRE em cêntimos inteiros (EUR), nunca floats. */
+
+export interface PlanLimits {
+  maxRadios: number;
+  maxListenersPerRadio: number;
+  maxBitrateKbps: number;
+  maxDiskMb: number;
+  /** Locutores por rádio. */
+  maxDjs: number;
+  requestsEnabled: boolean;
+  chatEnabled: boolean;
+  customDomain: boolean;
+}
+
+export interface Plan {
+  id: string;
+  /** null = plano da plataforma (admin); senão, plano próprio do revendedor. */
+  ownerId: string | null;
+  name: string;
+  description: string;
+  priceMonthlyCents: number;
+  priceYearlyCents: number;
+  /** Dias de trial ao subscrever (0 = sem trial). */
+  trialDays: number;
+  limits: PlanLimits;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SubscriptionStatus = 'trial' | 'active' | 'past_due' | 'suspended' | 'cancelled';
+export type BillingCycle = 'monthly' | 'yearly';
+
+export interface Subscription {
+  id: string;
+  userId: string;
+  planId: string;
+  /** Quem vendeu: admin ou revendedor (null = auto-registo/plataforma). */
+  sellerId: string | null;
+  status: SubscriptionStatus;
+  billingCycle: BillingCycle;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  trialEndsAt: string | null;
+  /** Fim do período de graça em atraso (depois suspende). */
+  graceEndsAt: string | null;
+  cancelAtPeriodEnd: boolean;
+  suspendedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type InvoiceStatus = 'pending' | 'paid' | 'overdue' | 'void';
+
+export interface Invoice {
+  id: string;
+  /** Número sequencial sem buracos (contador transacional na BD). */
+  number: number;
+  userId: string;
+  subscriptionId: string;
+  planId: string;
+  sellerId: string | null;
+  amountCents: number;
+  currency: 'EUR';
+  status: InvoiceStatus;
+  periodStart: string;
+  periodEnd: string;
+  dueAt: string;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PaymentMethod = 'manual' | 'transferencia' | 'mbway' | 'stripe' | 'outro';
+
+export interface Payment {
+  id: string;
+  invoiceId: string;
+  amountCents: number;
+  method: PaymentMethod;
+  reference: string | null;
+  /** Quem registou (admin/revendedor; null = webhook de gateway). */
+  recordedBy: string | null;
+  createdAt: string;
+}
+
+/** Teto agregado de um revendedor: não pode vender mais do que isto. */
+export interface ResellerLimits {
+  maxClients: number;
+  /** Soma dos maxRadios dos planos vendidos. */
+  maxRadios: number;
+  /** Soma de (ouvintes/rádio × rádios) dos planos vendidos. */
+  maxListenersTotal: number;
+  /** Soma de (disco/rádio × rádios) dos planos vendidos, em MB. */
+  maxDiskMb: number;
+}
+
+export interface ResellerUsage extends ResellerLimits {
+  clients: number;
+  radiosSold: number;
+  listenersSold: number;
+  diskSoldMb: number;
+}
+
+/** Lembrete comercial no painel (vencimento, trial a acabar, suspensão). */
+export interface BillingReminder {
+  kind: 'invoice_due' | 'invoice_overdue' | 'trial_ending' | 'suspended' | 'past_due';
+  message: string;
+  invoiceId: string | null;
+  dueAt: string | null;
+}
+
+/** Vista comercial do cliente: plano, uso vs limites, faturas, lembretes. */
+export interface BillingOverview {
+  plan: Plan | null;
+  subscription: Subscription | null;
+  limits: PlanLimits;
+  quotaOverride: boolean;
+  usage: { radios: number; diskUsedMb: number; listeners: number };
+  invoices: Invoice[];
+  payments: Payment[];
+  reminders: BillingReminder[];
+}
+
+/* ---------- Domínios próprios (Fase 6) ---------- */
+
+export interface RadioDomain {
+  id: string;
+  radioId: string;
+  domain: string;
+  /** Token a publicar num registo TXT _servidor-radio.<domínio>. */
+  verificationToken: string;
+  status: 'pending' | 'verified';
+  verifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ---------- Grelha de programas (Fase 6) ---------- */
+
+export interface Programme {
+  id: string;
+  radioId: string;
+  /** 0=domingo … 6=sábado, no fuso da rádio. */
+  dayOfWeek: number;
+  startTime: string;
+  endTime: string;
+  title: string;
+  djId: string | null;
+  /** Playlist que o AutoDJ usa durante o programa (null = predefinida). */
+  playlistId: string | null;
+  color: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProgrammeNowNext {
+  now: Programme | null;
+  next: Programme | null;
+  programmes: Programme[];
+}
+
+/* ---------- Mensagens privadas do chat (Fase 6) ---------- */
+/*
+ * Privacidade: PMs são entre dois utilizadores registados da mesma rádio.
+ * Dono/admin/moderador NÃO lê PMs por omissão; só acede a uma conversa
+ * quando um participante a denuncia (report), e só a essa conversa.
+ * Convidados não iniciam nem recebem PMs (sem conta não há identidade).
+ */
+export interface PrivateMessage {
+  id: string;
+  radioId: string;
+  fromUserId: string;
+  fromName: string;
+  toUserId: string;
+  toName: string;
+  body: string;
+  readAt: string | null;
+  reportedAt: string | null;
+  reportedBy: string | null;
+  createdAt: string;
+}
+
+export interface PmConversation {
+  userId: string;
+  name: string;
+  unread: number;
+  lastMessage: PrivateMessage | null;
+}
+
+export interface PmBlock {
+  id: string;
+  radioId: string;
+  userId: string;
+  blockedUserId: string;
+  createdAt: string;
 }
