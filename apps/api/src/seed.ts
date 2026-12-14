@@ -1,3 +1,4 @@
+import { DEFAULT_RADIO_SETTINGS } from '@servidor-radio/shared';
 import { hashPassword } from './auth.js';
 import type { Config } from './config.js';
 import type { Store } from './store.js';
@@ -41,6 +42,7 @@ export async function seed(config: Config, store: Store): Promise<void> {
       currentArtist: 'AutoDJ',
       currentCoverUrl: null,
       listeners: 0,
+      settings: { ...DEFAULT_RADIO_SETTINGS },
     });
     console.log('[seed] rádio de demonstração criada: /radio/radio-demo');
   }

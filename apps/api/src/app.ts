@@ -4,12 +4,27 @@ import multipart from '@fastify/multipart';
 import { z } from 'zod';
 import {
   BITRATE_OPTIONS,
+  DEFAULT_RADIO_SETTINGS,
   DEFAULT_ROTATION,
   RESERVED_SLUGS,
   type NowPlaying,
   type PlaylistWithTracks,
+  type PublicTrack,
   type Radio,
+  type SongRequest,
 } from '@servidor-radio/shared';
+import {
+  CommunityError,
+  createSongRequest,
+  expireStaleRequests,
+  publicRequest,
+  publicRequests,
+  resolveChatIdentity,
+  sanitizeName,
+  sendChatMessage,
+  systemChatMessage,
+} from './community.js';
+import { RealtimeHub } from './realtime.js';
 import { hashPassword, signToken, verifyPassword, verifyToken, type TokenPayload } from './auth.js';
 import type { Config } from './config.js';
 import { publicDj, publicUser, type Store, type UserRecord } from './store.js';
@@ -34,7 +49,24 @@ declare module 'fastify' {
   interface FastifyRequest {
     auth?: TokenPayload;
   }
+  interface FastifyInstance {
+    realtime: RealtimeHub;
+  }
 }
+
+const radioSettingsSchema = z.object({
+  chatEnabled: z.boolean(),
+  chatAnnounceNowPlaying: z.boolean(),
+  chatAnnounceRequests: z.boolean(),
+  chatAllowLinks: z.boolean(),
+  chatWordFilter: z.array(z.string().min(1).max(60)).max(200),
+  chatRetentionDays: z.number().int().min(0).max(3650),
+  requestsEnabled: z.boolean(),
+  requestsRequireAuth: z.boolean(),
+  requestCooldownSeconds: z.number().int().min(0).max(86400),
+  requestMaxPerHour: z.number().int().min(0).max(1000),
+  requestRecentBlockMinutes: z.number().int().min(0).max(10080),
+});
 
 const credentialsSchema = z.object({
   email: z.string().email().max(254),
@@ -197,6 +229,72 @@ export async function buildApp(
     return given.length === expected.length && timingSafeEqual(given, expected);
   };
 
+  /* ---------- tempo real (WebSocket) + comunidade ---------- */
+  const nowPlayingFor = (radio: Radio): NowPlaying => ({
+    radio: {
+      slug: radio.slug,
+      name: radio.name,
+      description: radio.description,
+      logoUrl: radio.logoUrl,
+      accentColor: radio.accentColor,
+    },
+    isLive: radio.isLive,
+    mode: radio.isLive ? 'live' : 'autodj',
+    djName: radio.liveDjName,
+    title: radio.currentTitle,
+    artist: radio.currentArtist,
+    coverUrl: radio.currentCoverUrl,
+    listeners: radio.listeners,
+    bitrateKbps: radio.bitrateKbps,
+    streamUrl: `${config.streamPublicBaseUrl}${radio.mount}`,
+    onAir: orchestrator?.isOnAir(radio.id) ?? false,
+    chatEnabled: radio.settings.chatEnabled,
+    requestsEnabled: radio.settings.requestsEnabled,
+    requestsRequireAuth: radio.settings.requestsRequireAuth,
+  });
+
+  const requestsFor = async (radio: Radio): Promise<SongRequest[]> =>
+    publicRequests((await expireStaleRequests(store, radio)).slice(0, 30));
+
+  const hub = new RealtimeHub(config, store, { nowPlayingFor, requestsFor });
+  hub.attach(app.server);
+  app.decorate('realtime', hub);
+  app.addHook('onClose', async () => hub.close());
+  orchestrator?.setNowPlayingListener((radio) => hub.broadcastNowPlaying(radio));
+
+  /** Utilizador do token, se houver (rotas públicas com auth opcional). */
+  const optionalUser = async (req: FastifyRequest): Promise<UserRecord | null> => {
+    const header = req.headers.authorization;
+    const token = header?.startsWith('Bearer ') ? header.slice(7) : null;
+    const payload = token ? verifyToken(token, config.jwtSecret) : null;
+    return payload ? store.findUserById(payload.sub) : null;
+  };
+
+  const requestIp = (req: FastifyRequest): string => {
+    const forwarded = req.headers['x-forwarded-for'];
+    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0];
+    return (first?.trim() || req.ip || '?').replace(/^::ffff:/, '');
+  };
+
+  /** Anuncia no chat (sistema) e difunde em tempo real, se a rádio quiser. */
+  const announce = async (radio: Radio, body: string) => {
+    if (!radio.settings.chatEnabled) return;
+    const message = await systemChatMessage(store, radio, body).catch(() => null);
+    if (message) hub.broadcastChat(radio.slug, message);
+  };
+
+  /** Empurra pedidos em fila para o AutoDJ (quando não há locutor ao vivo). */
+  const dispatchQueuedRequests = async (radio: Radio) => {
+    if (!orchestrator || radio.isLive) return;
+    const queued = (await store.listRequests(radio.id))
+      .filter((r) => r.status === 'queued' && r.trackId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    for (const request of queued) {
+      const track = await store.findTrackById(request.trackId!);
+      if (track) await orchestrator.pushRequest(radio, request, track);
+    }
+  };
+
   app.get('/health', async () => ({
     status: 'ok',
     service: 'servidor-radio-api',
@@ -296,6 +394,7 @@ export async function buildApp(
       currentArtist: null,
       currentCoverUrl: null,
       listeners: 0,
+      settings: { ...DEFAULT_RADIO_SETTINGS },
     });
     await syncStream(radio);
     const fresh = (await store.findRadioById(radio.id)) ?? radio;
@@ -315,6 +414,7 @@ export async function buildApp(
       .extend({
         status: z.enum(['active', 'suspended']).optional(),
         streamEnabled: z.boolean().optional(),
+        settings: radioSettingsSchema.partial().optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, parsed.error.issues[0]?.message ?? 'dados inválidos');
@@ -330,8 +430,17 @@ export async function buildApp(
         return fail(reply, 403, `espaço máximo do plano: ${user.maxDiskMb} MB`);
       }
     }
-    const updated = await store.updateRadio(id, parsed.data);
-    if (updated) await syncStream(updated);
+    const { settings: settingsPatch, ...radioPatch } = parsed.data;
+    const updated = await store.updateRadio(id, {
+      ...radioPatch,
+      ...(settingsPatch
+        ? { settings: { ...radio.settings, ...settingsPatch } }
+        : {}),
+    });
+    if (updated) {
+      await syncStream(updated);
+      hub.broadcastNowPlaying(updated);
+    }
     return { radio: updated, stream: updated ? streamStatus(updated) : null };
   });
 
@@ -358,26 +467,33 @@ export async function buildApp(
     const { slug } = req.params as { slug: string };
     const radio = await store.findRadioBySlug(slug);
     if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
-    const body: NowPlaying = {
-      radio: {
-        slug: radio.slug,
+    return nowPlayingFor(radio);
+  });
+
+  // Manifest PWA por rádio (nome, cores e ícone da rádio).
+  app.get('/public/radios/:slug/manifest.webmanifest', async (req, reply) => {
+    const { slug } = req.params as { slug: string };
+    const radio = await store.findRadioBySlug(slug);
+    if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
+    const icon = radio.logoUrl ?? '/icon.svg';
+    return reply
+      .header('content-type', 'application/manifest+json')
+      .send({
         name: radio.name,
-        description: radio.description,
-        logoUrl: radio.logoUrl,
-        accentColor: radio.accentColor,
-      },
-      isLive: radio.isLive,
-      mode: radio.isLive ? 'live' : 'autodj',
-      djName: radio.liveDjName,
-      title: radio.currentTitle,
-      artist: radio.currentArtist,
-      coverUrl: radio.currentCoverUrl,
-      listeners: radio.listeners,
-      bitrateKbps: radio.bitrateKbps,
-      streamUrl: `${config.streamPublicBaseUrl}${radio.mount}`,
-      onAir: orchestrator?.isOnAir(radio.id) ?? false,
-    };
-    return body;
+        short_name: radio.name.slice(0, 24),
+        description: radio.description || `Ouve ${radio.name} ao vivo`,
+        lang: 'pt',
+        start_url: `/radio/${radio.slug}`,
+        scope: `/radio/${radio.slug}`,
+        display: 'standalone',
+        background_color: '#0a0a0a',
+        theme_color: radio.accentColor,
+        icons: [
+          { src: icon, sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+          { src: icon, sizes: '192x192', type: 'image/svg+xml', purpose: 'maskable' },
+          { src: icon, sizes: '512x512', type: 'image/svg+xml', purpose: 'maskable' },
+        ],
+      });
   });
 
   // ---------- Biblioteca: upload, tags/capas, duplicados, quota ----------
@@ -791,10 +907,61 @@ export async function buildApp(
     return reply.code(204).send();
   });
 
-  app.post('/public/radios/:slug/requests', async (req, reply) => {
+  /* ---------- Público: biblioteca, pedidos e chat (Fase 3/4) ---------- */
+  const publicRadio = async (req: FastifyRequest, reply: FastifyReply) => {
     const { slug } = req.params as { slug: string };
     const radio = await store.findRadioBySlug(slug);
-    if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
+    if (!radio || radio.status !== 'active') {
+      fail(reply, 404, 'rádio não encontrada');
+      return null;
+    }
+    return radio;
+  };
+
+  // Pesquisa pública na biblioteca (para pedir músicas).
+  app.get('/public/radios/:slug/library', async (req, reply) => {
+    const radio = await publicRadio(req, reply);
+    if (!radio) return reply;
+    const q = ((req.query as { q?: string }).q ?? '').trim().toLowerCase();
+    const tracks = await store.listTracks(radio.id);
+    const filtered = (q
+      ? tracks.filter((t) => `${t.artist} ${t.title} ${t.album ?? ''}`.toLowerCase().includes(q))
+      : tracks
+    )
+      .sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title))
+      .slice(0, 50);
+    const body: { tracks: PublicTrack[] } = {
+      tracks: filtered.map((t) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        coverUrl: t.coverUrl,
+        durationSeconds: t.durationSeconds,
+      })),
+    };
+    return body;
+  });
+
+  // Equipa de locutores + janelas de horário (grelha pública, sem credenciais).
+  app.get('/public/radios/:slug/team', async (req, reply) => {
+    const radio = await publicRadio(req, reply);
+    if (!radio) return reply;
+    const djs = (await store.listDjs(radio.id))
+      .filter((dj) => dj.active)
+      .map((dj) => ({ displayName: dj.displayName, schedules: dj.schedules }));
+    return { team: djs, timezone: radio.timezone };
+  });
+
+  app.get('/public/radios/:slug/requests', async (req, reply) => {
+    const radio = await publicRadio(req, reply);
+    if (!radio) return reply;
+    return { requests: await requestsFor(radio) };
+  });
+
+  app.post('/public/radios/:slug/requests', async (req, reply) => {
+    const radio = await publicRadio(req, reply);
+    if (!radio) return reply;
     const parsed = z
       .object({
         trackId: z.string().uuid().nullable().optional(),
@@ -803,38 +970,244 @@ export async function buildApp(
       })
       .safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'dados inválidos');
-    const request = await store.createRequest({
-      radioId: radio.id,
-      trackId: parsed.data.trackId ?? null,
-      requestedBy: parsed.data.requestedBy,
-      dedication: parsed.data.dedication ?? null,
-      status: 'pending',
-    });
-    return reply.code(201).send({ request });
+    const user = await optionalUser(req);
+    const track = parsed.data.trackId
+      ? await store.findTrackById(parsed.data.trackId)
+      : null;
+    if (parsed.data.trackId && !track) return fail(reply, 404, 'música não encontrada');
+    try {
+      const request = await createSongRequest(store, radio, {
+        track,
+        requestedBy: user?.name ?? parsed.data.requestedBy,
+        userId: user?.id ?? null,
+        ip: requestIp(req),
+        dedication: parsed.data.dedication ?? null,
+      });
+      // Em AutoDJ entra logo na fila do Liquidsoap; ao vivo fica pendente.
+      if (request.status === 'queued') await dispatchQueuedRequests(radio);
+      await hub.broadcastRequests(radio);
+      return reply.code(201).send({ request: publicRequest(request) });
+    } catch (err) {
+      if (err instanceof CommunityError) return fail(reply, err.status, err.message);
+      throw err;
+    }
   });
 
   app.get('/public/radios/:slug/chat', async (req, reply) => {
-    const { slug } = req.params as { slug: string };
-    const radio = await store.findRadioBySlug(slug);
-    if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
-    return { messages: await store.listChat(radio.id, 50) };
+    const radio = await publicRadio(req, reply);
+    if (!radio) return reply;
+    return {
+      messages: await store.listChat(radio.id, 50),
+      presence: hub.presence(radio.slug),
+    };
   });
 
+  // Fallback HTTP do chat (o caminho principal é o WebSocket /ws).
   app.post('/public/radios/:slug/chat', async (req, reply) => {
-    const { slug } = req.params as { slug: string };
-    const radio = await store.findRadioBySlug(slug);
-    if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
+    const radio = await publicRadio(req, reply);
+    if (!radio) return reply;
     const parsed = z
       .object({ authorName: z.string().min(2).max(40), body: z.string().min(1).max(500) })
       .safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'dados inválidos');
-    const message = await store.createChatMessage({
-      radioId: radio.id,
-      authorName: parsed.data.authorName,
-      authorRole: 'ouvinte',
-      body: parsed.data.body,
+    const user = await optionalUser(req);
+    const identity = await resolveChatIdentity(
+      store,
+      radio,
+      user,
+      sanitizeName(parsed.data.authorName),
+      requestIp(req),
+    );
+    try {
+      const message = await sendChatMessage(store, radio, identity, parsed.data.body);
+      hub.broadcastChat(radio.slug, message);
+      return reply.code(201).send({ message });
+    } catch (err) {
+      if (err instanceof CommunityError) return fail(reply, err.status, err.message);
+      throw err;
+    }
+  });
+
+  /* ---------- Painel: pedidos, moderação e definições ---------- */
+  /** Dono/admin ou moderador de chat desta rádio. */
+  const canModerate = async (user: UserRecord, radio: Radio) =>
+    canManage(user, radio) || (await store.isModerator(radio.id, user.id));
+
+  const moderateRadio = async (req: FastifyRequest, reply: FastifyReply) => {
+    const user = await currentUser(req);
+    if (!user) {
+      fail(reply, 401, 'não autenticado');
+      return null;
+    }
+    const { id } = req.params as { id: string };
+    const radio = await store.findRadioById(id);
+    if (!radio) {
+      fail(reply, 404, 'rádio não encontrada');
+      return null;
+    }
+    if (!(await canModerate(user, radio))) {
+      fail(reply, 403, 'sem permissão de moderação nesta rádio');
+      return null;
+    }
+    return { user, radio };
+  };
+
+  app.get('/radios/:id/requests', { preHandler: requireAuth }, async (req, reply) => {
+    const found = await moderateRadio(req, reply);
+    if (!found) return reply;
+    return { requests: await requestsFor(found.radio) };
+  });
+
+  for (const action of ['accept', 'reject'] as const) {
+    app.post(
+      `/radios/:id/requests/:requestId/${action}`,
+      { preHandler: requireAuth },
+      async (req, reply) => {
+        const found = await moderateRadio(req, reply);
+        if (!found) return reply;
+        const { requestId } = req.params as { requestId: string };
+        const request = await store.findRequestById(requestId);
+        if (!request || request.radioId !== found.radio.id) {
+          return fail(reply, 404, 'pedido não encontrado');
+        }
+        if (action === 'accept' && !request.trackId) {
+          return fail(reply, 400, 'pedido sem música da biblioteca não pode entrar na fila');
+        }
+        const updated = await store.updateRequest(request.id, {
+          status: action === 'accept' ? 'queued' : 'rejected',
+        });
+        if (action === 'accept') {
+          await dispatchQueuedRequests(found.radio);
+          if (found.radio.settings.chatAnnounceRequests && updated) {
+            await announce(
+              found.radio,
+              `🎵 Pedido aceite de ${updated.requestedBy}: ${updated.trackArtist ?? ''} — ${updated.trackTitle ?? ''}`,
+            );
+          }
+        }
+        await hub.broadcastRequests(found.radio);
+        return { request: updated ? publicRequest(updated) : null };
+      },
+    );
+  }
+
+  app.get('/radios/:id/chat', { preHandler: requireAuth }, async (req, reply) => {
+    const found = await moderateRadio(req, reply);
+    if (!found) return reply;
+    return {
+      messages: await store.listChat(found.radio.id, 100),
+      presence: hub.presence(found.radio.slug),
+      moderators: await store.listModerators(found.radio.id),
+      sanctions: await store.listSanctions(found.radio.id),
+      settings: found.radio.settings,
+    };
+  });
+
+  app.delete(
+    '/radios/:id/chat/messages/:messageId',
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const found = await moderateRadio(req, reply);
+      if (!found) return reply;
+      const { messageId } = req.params as { messageId: string };
+      const message = await store.findChatMessageById(messageId);
+      if (!message || message.radioId !== found.radio.id) {
+        return fail(reply, 404, 'mensagem não encontrada');
+      }
+      const deleted = await store.deleteChatMessage(messageId);
+      hub.broadcastChatDeleted(found.radio.slug, messageId);
+      return { message: deleted };
+    },
+  );
+
+  const sanctionSchema = z.object({
+    kind: z.enum(['mute', 'ban']),
+    userId: z.string().uuid().nullable().optional(),
+    ip: z.string().max(64).nullable().optional(),
+    name: z.string().max(60).nullable().optional(),
+    reason: z.string().max(200).nullable().optional(),
+    durationMinutes: z.number().int().min(1).max(525600).nullable().optional(),
+  });
+
+  app.post('/radios/:id/chat/sanctions', { preHandler: requireAuth }, async (req, reply) => {
+    const found = await moderateRadio(req, reply);
+    if (!found) return reply;
+    const parsed = sanctionSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'dados inválidos');
+    const { kind, userId, ip, name, reason, durationMinutes } = parsed.data;
+    if (!userId && !ip) return fail(reply, 400, 'indica a conta ou o IP a sancionar');
+    if (userId === found.radio.ownerId) return fail(reply, 400, 'não podes sancionar o dono da rádio');
+    const sanction = await store.createSanction({
+      radioId: found.radio.id,
+      kind,
+      userId: userId ?? null,
+      ip: ip ?? null,
+      name: name ?? null,
+      reason: reason ?? null,
+      expiresAt: durationMinutes
+        ? new Date(Date.now() + durationMinutes * 60_000).toISOString()
+        : null,
+      createdBy: found.user.id,
     });
-    return reply.code(201).send({ message });
+    if (kind === 'ban') hub.kick(found.radio.id, userId ?? null, ip ?? null);
+    return reply.code(201).send({ sanction });
+  });
+
+  app.delete(
+    '/radios/:id/chat/sanctions/:sanctionId',
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const found = await moderateRadio(req, reply);
+      if (!found) return reply;
+      const { sanctionId } = req.params as { sanctionId: string };
+      const sanctions = await store.listSanctions(found.radio.id);
+      if (!sanctions.some((x) => x.id === sanctionId)) {
+        return fail(reply, 404, 'sanção não encontrada');
+      }
+      await store.deleteSanction(sanctionId);
+      return reply.code(204).send();
+    },
+  );
+
+  // Moderadores: só dono/admin atribui (por email de conta registada).
+  app.post('/radios/:id/chat/moderators', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    const parsed = z.object({ email: z.string().email().max(254) }).safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'email inválido');
+    const target = await store.findUserByEmail(parsed.data.email);
+    if (!target) return fail(reply, 404, 'não há conta registada com esse email');
+    const moderator = await store.addModerator({
+      radioId: radio.id,
+      userId: target.id,
+      userName: target.name,
+      userEmail: target.email,
+    });
+    return reply.code(201).send({ moderator });
+  });
+
+  app.delete(
+    '/radios/:id/chat/moderators/:userId',
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const radio = await manageRadio(req, reply);
+      if (!radio) return reply;
+      const { userId } = req.params as { userId: string };
+      await store.removeModerator(radio.id, userId);
+      return reply.code(204).send();
+    },
+  );
+
+  app.patch('/radios/:id/settings', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    const parsed = radioSettingsSchema.partial().safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues[0]?.message ?? 'dados inválidos');
+    const updated = await store.updateRadio(radio.id, {
+      settings: { ...radio.settings, ...parsed.data },
+    });
+    if (updated) hub.broadcastNowPlaying(updated);
+    return { radio: updated, settings: updated?.settings };
   });
 
   // ---------- Controlo de streaming (dono/admin) ----------
@@ -906,11 +1279,67 @@ export async function buildApp(
         djName: z.string().max(80).nullable().optional(),
         djUsername: z.string().max(40).nullable().optional(),
         coverUrl: z.string().url().nullable().optional(),
+        requestId: z.string().max(60).nullable().optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'dados inválidos');
+    const before = await store.findRadioBySlug(parsed.data.slug);
     const radio = await applyMetadata(store, parsed.data.slug, parsed.data);
     if (!radio) return fail(reply, 404, 'rádio não encontrada');
+    hub.broadcastNowPlaying(radio);
+
+    if (parsed.data.event === 'live-start' && radio.settings.chatAnnounceRequests) {
+      await announce(
+        radio,
+        `🎙️ ${radio.liveDjName ?? 'Um locutor'} entrou no ar em ${radio.name}!`,
+      );
+    }
+    if (parsed.data.event === 'metadata') {
+      // Pedido que começou a tocar: por id (annotate) ou por título/artista.
+      const requests = await store.listRequests(radio.id);
+      const title = (parsed.data.title ?? '').toLowerCase();
+      const artist = (parsed.data.artist ?? '').toLowerCase();
+      const playing =
+        requests.find(
+          (r) => parsed.data.requestId && r.id === parsed.data.requestId && r.status !== 'played',
+        ) ??
+        requests.find(
+          (r) =>
+            (r.status === 'queued' || r.status === 'playing') &&
+            r.trackTitle?.toLowerCase() === title &&
+            (!artist || r.trackArtist?.toLowerCase() === artist),
+        );
+      // O pedido anterior que estava a tocar passa a tocado.
+      for (const previous of requests) {
+        if (previous.status === 'playing' && previous.id !== playing?.id) {
+          await store.updateRequest(previous.id, { status: 'played' });
+        }
+      }
+      if (playing && playing.status !== 'playing') {
+        await store.updateRequest(playing.id, {
+          status: 'playing',
+          playedAt: new Date().toISOString(),
+        });
+        if (radio.settings.chatAnnounceRequests) {
+          const dedication = playing.dedication ? ` — “${playing.dedication}”` : '';
+          await announce(
+            radio,
+            `🎵 Pedido de ${playing.requestedBy}: ${playing.trackArtist ?? ''} — ${playing.trackTitle ?? ''}${dedication}`,
+          );
+        }
+      } else if (
+        !playing &&
+        radio.settings.chatAnnounceNowPlaying &&
+        parsed.data.title &&
+        parsed.data.title !== before?.currentTitle
+      ) {
+        await announce(
+          radio,
+          `▶️ A tocar agora: ${parsed.data.artist ?? ''} — ${parsed.data.title}`,
+        );
+      }
+      await hub.broadcastRequests(radio);
+    }
     return { ok: true };
   });
 
