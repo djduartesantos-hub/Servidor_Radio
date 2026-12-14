@@ -272,4 +272,18 @@ describe('geradores de streaming', () => {
     expect(script).toContain('%mp3(bitrate=192, samplerate=44100, stereo=true)');
     expect(script).toContain('genre="Radio"');
   });
+
+  it('URL pública do stream atrás de proxy perde a porta interna', () => {
+    const viaProxy = loadConfig({
+      STREAM_PUBLIC_BASE_URL: 'http://api-abc.1.2.3.4.sslip.io:8000/',
+      STREAM_PUBLIC_VIA_PROXY: 'true',
+      ICECAST_HOSTNAME: 'api-abc.1.2.3.4.sslip.io:8000',
+    } as NodeJS.ProcessEnv);
+    expect(viaProxy.streamPublicBaseUrl).toBe('http://api-abc.1.2.3.4.sslip.io');
+    expect(viaProxy.icecast.hostname).toBe('api-abc.1.2.3.4.sslip.io');
+    const direct = loadConfig({
+      STREAM_PUBLIC_BASE_URL: 'http://localhost:8000',
+    } as NodeJS.ProcessEnv);
+    expect(direct.streamPublicBaseUrl).toBe('http://localhost:8000');
+  });
 });

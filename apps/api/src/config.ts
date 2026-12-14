@@ -144,6 +144,24 @@ export function productionSecretProblems(env: NodeJS.ProcessEnv): string[] {
   return problems;
 }
 
+/**
+ * URL pública do stream. Atrás de proxy (Coolify), a variável gerada
+ * inclui a porta interna do contentor (ex.: http://api-...sslip.io:8000/),
+ * mas publicamente o stream entra pela porta normal do proxy — a porta
+ * interna tem de sair, senão o player liga à porta errada do host.
+ */
+function normalizeStreamPublicBaseUrl(env: NodeJS.ProcessEnv): string {
+  const raw = (env.STREAM_PUBLIC_BASE_URL ?? 'http://localhost:8000').replace(/\/$/, '');
+  if (env.STREAM_PUBLIC_VIA_PROXY !== 'true') return raw;
+  try {
+    const url = new URL(raw);
+    url.port = '';
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return raw;
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const problems = productionSecretProblems(env);
   if (problems.length > 0) {
@@ -165,7 +183,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     seedDemo: env.SEED_DEMO === 'true',
     adminEmail: env.ADMIN_EMAIL ?? 'admin@exemplo.pt',
     adminPassword: env.ADMIN_PASSWORD ?? 'admin12345',
-    streamPublicBaseUrl: (env.STREAM_PUBLIC_BASE_URL ?? 'http://localhost:8000').replace(/\/$/, ''),
+    streamPublicBaseUrl: normalizeStreamPublicBaseUrl(env),
     uploads: {
       maxFileMb: Number(env.UPLOAD_MAX_FILE_MB ?? 50),
       maxFiles: Number(env.UPLOAD_MAX_FILES ?? 50),
@@ -224,7 +242,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       sourcePassword: env.ICECAST_SOURCE_PASSWORD ?? 'source-password-dev',
       adminPassword: env.ICECAST_ADMIN_PASSWORD ?? 'admin-password-dev',
       relayPassword: env.ICECAST_RELAY_PASSWORD ?? 'relay-password-dev',
-      hostname: env.ICECAST_HOSTNAME ?? 'localhost',
+      hostname: (env.ICECAST_HOSTNAME ?? 'localhost').replace(/:\d+$/, ''),
       maxClients: Number(env.ICECAST_MAX_CLIENTS ?? 1000),
     },
     orchestrator: {

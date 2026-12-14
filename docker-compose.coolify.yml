@@ -79,6 +79,9 @@ services:
       ICECAST_RELAY_PASSWORD: ${SERVICE_PASSWORD_ICECASTRELAY}
       # URL pública do stream = domínio HTTPS atribuído ao serviço api:8000
       STREAM_PUBLIC_BASE_URL: ${SERVICE_URL_API_8000}
+      # O proxy do Coolify expõe o stream na porta normal: a porta
+      # interna (8000) que vem no URL gerado é removida pela API.
+      STREAM_PUBLIC_VIA_PROXY: "true"
       UPLOAD_MAX_FILE_MB: ${UPLOAD_MAX_FILE_MB:-50}
       UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-50}
       UPLOAD_MAX_COVER_MB: ${UPLOAD_MAX_COVER_MB:-5}
