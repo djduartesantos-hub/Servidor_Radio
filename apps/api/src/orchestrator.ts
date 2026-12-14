@@ -11,6 +11,8 @@ import {
   generatePlaylist,
   parseIcecastStatus,
 } from './streaming.js';
+import { buildRotationQueue, seededRng } from './library.js';
+import { DEFAULT_ROTATION } from '@servidor-radio/shared';
 
 /**
  * Orquestrador de streaming.
@@ -96,6 +98,8 @@ export interface MetadataEvent {
   title?: string | null;
   artist?: string | null;
   djName?: string | null;
+  /** Utilizador harbor autenticado (identifica o locutor e a sessão). */
+  djUsername?: string | null;
   coverUrl?: string | null;
 }
 
@@ -111,29 +115,58 @@ export async function applyMetadata(
   const radio = await store.findRadioBySlug(slug);
   if (!radio) return null;
   if (event.event === 'live-start') {
-    return store.updateRadio(radio.id, {
-      isLive: true,
-      liveDjName: event.djName ?? radio.liveDjName,
-    });
+    const username = event.djUsername?.trim().toLowerCase() || null;
+    const dj = username ? await store.findDjByUsername(radio.id, username) : null;
+    const displayName = dj?.displayName ?? event.djName ?? radio.liveDjName;
+    if (username) {
+      const open = (await store.listDjSessions(radio.id, 5)).find(
+        (s) => !s.endedAt && s.username === username,
+      );
+      if (!open) {
+        await store.createDjSession({
+          radioId: radio.id,
+          djId: dj?.id ?? null,
+          username,
+          displayName: displayName ?? username,
+          startedAt: new Date().toISOString(),
+          endedAt: null,
+          durationSeconds: null,
+        });
+      }
+    }
+    return store.updateRadio(radio.id, { isLive: true, liveDjName: displayName });
   }
   if (event.event === 'live-stop') {
+    await store.closeOpenDjSession(radio.id, event.djUsername?.trim().toLowerCase() || undefined);
     return store.updateRadio(radio.id, { isLive: false, liveDjName: null });
   }
   const title = event.title?.trim() || null;
   const artist = event.artist?.trim() || null;
   if (!title && !artist) return radio;
+  // Capa da biblioteca quando a faixa é conhecida (AutoDJ ou locutor).
+  let coverUrl = event.coverUrl ?? null;
+  if (!coverUrl && title) {
+    const tracks = await store.listTracks(radio.id);
+    const match = tracks.find(
+      (t) =>
+        t.title.toLowerCase() === title.toLowerCase() &&
+        (!artist || t.artist.toLowerCase() === artist.toLowerCase()) &&
+        t.coverUrl,
+    );
+    coverUrl = match?.coverUrl ?? null;
+  }
   const changed = title !== radio.currentTitle || artist !== radio.currentArtist;
   const updated = await store.updateRadio(radio.id, {
     currentTitle: title ?? radio.currentTitle,
     currentArtist: artist ?? radio.currentArtist,
-    currentCoverUrl: event.coverUrl ?? radio.currentCoverUrl,
+    currentCoverUrl: coverUrl ?? (changed ? null : radio.currentCoverUrl),
   });
   if (changed && title) {
     await store.addPlayHistory({
       radioId: radio.id,
       title,
       artist: artist ?? '',
-      coverUrl: event.coverUrl ?? radio.currentCoverUrl,
+      coverUrl: coverUrl ?? radio.currentCoverUrl,
       wasLive: radio.isLive,
       djName: radio.liveDjName,
     });
@@ -403,10 +436,33 @@ export class Orchestrator {
     const mediaDir = join(dir, 'media');
     await mkdir(mediaDir, { recursive: true });
 
-    const playlistTracks = await this.store.listDefaultPlaylistTracks(radio.id);
-    const tracks = playlistTracks.length > 0 ? playlistTracks : await this.store.listTracks(radio.id);
+    // Fila de rotação: playlist predefinida (com pesos/regras/jingles) ou,
+    // sem playlist predefinida, toda a biblioteca em shuffle.
+    const defaultPlaylist = await this.store.getDefaultPlaylist(radio.id);
+    let queue;
+    if (defaultPlaylist) {
+      const entries = await this.store.listPlaylistTracks(defaultPlaylist.id);
+      const rules = defaultPlaylist.rotation;
+      let jingles: Awaited<ReturnType<Store['listTracks']>> = [];
+      if (rules.jingleEveryTracks > 0 && rules.jinglePlaylistId) {
+        const jinglePlaylist = await this.store.findPlaylistById(rules.jinglePlaylistId);
+        if (jinglePlaylist && jinglePlaylist.radioId === radio.id) {
+          jingles = (await this.store.listPlaylistTracks(jinglePlaylist.id)).map((e) => e.track);
+        }
+      }
+      const seed = `${radio.slug}:${defaultPlaylist.id}:${entries.map((e) => `${e.track.id}:${e.weight}`).join(',')}:${JSON.stringify(rules)}`;
+      queue = buildRotationQueue(entries, rules, jingles, seededRng(seed));
+    } else {
+      const tracks = await this.store.listTracks(radio.id);
+      queue = buildRotationQueue(
+        tracks.map((track, i) => ({ track, position: i, weight: 1 })),
+        DEFAULT_ROTATION,
+        [],
+        seededRng(`${radio.slug}:biblioteca:${tracks.map((t) => t.id).join(',')}`),
+      );
+    }
     const playlistFile = join(dir, 'playlist.m3u');
-    await writeFile(playlistFile, generatePlaylist(tracks, mediaDir), 'utf8');
+    await writeFile(playlistFile, generatePlaylist(queue, mediaDir), 'utf8');
 
     const script = generateLiquidsoapScript(radio, {
       icecastHost: this.config.icecast.host,

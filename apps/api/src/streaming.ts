@@ -102,26 +102,44 @@ const liqEscape = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
  */
 export function generateLiquidsoapScript(radio: Radio, opts: LiquidsoapOptions): string {
   const hook = opts.metadataWebhook;
+  // Com webhook, o harbor autentica cada locutor contra a API
+  // (POST /internal/dj-auth: conta ativa + password + janela de horário
+  // no fuso da rádio). Sem contas de locutor, a API aceita a credencial
+  // legada source/<password derivada>. O utilizador autenticado fica em
+  // sr_current_dj para o live-start/live-stop identificarem o locutor.
+  const djAuthUrl = hook ? hook.url.replace(/\/internal\/metadata$/, '/internal/dj-auth') : '';
   const webhookDefs = hook
     ? `
-# --- Webhook interno: now-playing real na API ---
-def sr_notify(event, title, artist) =
+# --- Webhook interno: now-playing real + autenticação de locutores ---
+sr_current_dj = ref("")
+def sr_notify(event, title, artist, dj) =
   ignore(http.post(
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
-    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist)]),
+    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist), ("djUsername", dj)]),
     "${liqEscape(hook.url)}"
   ))
+end
+def sr_dj_auth(user, password) =
+  let (status, _, body) = http.post(
+    headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
+    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("username", user), ("password", password)]),
+    "${liqEscape(djAuthUrl)}"
+  )
+  let ok = status == 200 and string.contains(body, "\\"ok\\":true")
+  if ok then sr_current_dj := user end
+  ok
 end
 `
     : '';
   const harborCallbacks = hook
     ? `,
-  on_connect=fun (_) -> sr_notify("live-start", "", ""),
-  on_disconnect=fun () -> sr_notify("live-stop", "", "")`
+  auth=sr_dj_auth,
+  on_connect=fun (_) -> sr_notify("live-start", "", "", !sr_current_dj),
+  on_disconnect=fun () -> sr_notify("live-stop", "", "", !sr_current_dj)`
     : '';
   const metadataHook = hook
     ? `
-radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"]), radio)
+radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"], ""), radio)
 `
     : '';
 
@@ -132,9 +150,11 @@ radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"]), r
 settings.log.level := 3
 settings.harbor.bind_addrs := ["0.0.0.0"]
 ${webhookDefs}
-# --- AutoDJ: playlist gerada a partir da biblioteca da rádio ---
+# --- AutoDJ: fila de rotação gerada pela API (pesos, separação, jingles) ---
+# A ordem já vem calculada na playlist.m3u; o Liquidsoap toca-a em ciclo
+# e o reload_mode="watch" apanha filas novas sem reiniciar nem derrubar ouvintes.
 autodj = playlist(
-  mode="randomize",
+  mode="normal",
   reload_mode="watch",
   "${liqEscape(opts.playlistFile)}"
 )
