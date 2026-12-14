@@ -20,6 +20,17 @@ import type {
   RotationRules,
   Track,
   User,
+  BillingOverview,
+  Invoice,
+  Payment,
+  Plan,
+  PmConversation,
+  PrivateMessage,
+  Programme,
+  ProgrammeNowNext,
+  RadioDomain,
+  ResellerUsage,
+  Subscription,
 } from '@servidor-radio/shared';
 
 const BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}` : '/api';
@@ -324,5 +335,89 @@ export const api = {
     link.click();
     URL.revokeObjectURL(url);
   },
+
+  /* Comercial, domínios, grelha e PMs (Fase 6) */
+  plans: () => request<{ plans: Plan[] }>('/plans'),
+  createPlan: (input: Record<string, unknown>) =>
+    request<{ plan: Plan }>('/plans', { method: 'POST', body: JSON.stringify(input) }),
+  updatePlan: (id: string, input: Record<string, unknown>) =>
+    request<{ plan: Plan }>(`/plans/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deletePlan: (id: string) => request(`/plans/${id}`, { method: 'DELETE' }),
+  subscriptions: () => request<{ subscriptions: Subscription[] }>('/subscriptions'),
+  subscribe: (input: Record<string, unknown>) =>
+    request<{ subscription: Subscription; invoice: Invoice | null }>('/subscriptions', {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+  cancelSubscription: (id: string, atPeriodEnd: boolean) =>
+    request<{ subscription: Subscription }>(`/subscriptions/${id}/cancel`, {
+      method: 'POST', body: JSON.stringify({ atPeriodEnd }),
+    }),
+  invoices: () => request<{ invoices: Invoice[]; payments: Payment[] }>('/invoices'),
+  payInvoice: (id: string, input: Record<string, unknown> = {}) =>
+    request<{ invoice: Invoice }>(`/invoices/${id}/pay`, {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+  voidInvoice: (id: string) =>
+    request<{ invoice: Invoice }>(`/invoices/${id}/void`, { method: 'POST', body: '{}' }),
+  billingMe: () => request<{ overview: BillingOverview }>('/billing/me'),
+  adminUsers: () => request<{ users: User[] }>('/admin/users'),
+  createReseller: (input: Record<string, unknown>) =>
+    request<{ user: User }>('/admin/resellers', { method: 'POST', body: JSON.stringify(input) }),
+  updateAdminUser: (id: string, input: Record<string, unknown>) =>
+    request<{ user: User }>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  resellerClients: () =>
+    request<{ clients: User[]; usage: ResellerUsage }>('/reseller/clients'),
+  createClient: (input: Record<string, unknown>) =>
+    request<{ user: User }>('/reseller/clients', { method: 'POST', body: JSON.stringify(input) }),
+  domains: (radioId: string) =>
+    request<{ domains: RadioDomain[] }>(`/radios/${radioId}/domains`),
+  createDomain: (radioId: string, domain: string) =>
+    request<{ domain: RadioDomain; instructions: string }>(`/radios/${radioId}/domains`, {
+      method: 'POST', body: JSON.stringify({ domain }),
+    }),
+  verifyDomain: (radioId: string, domainId: string) =>
+    request<{ domain: RadioDomain }>(`/radios/${radioId}/domains/${domainId}/verify`, {
+      method: 'POST', body: '{}',
+    }),
+  deleteDomain: (radioId: string, domainId: string) =>
+    request(`/radios/${radioId}/domains/${domainId}`, { method: 'DELETE' }),
+  programmes: (radioId: string) =>
+    request<{ programmes: Programme[] } & ProgrammeNowNext>(`/radios/${radioId}/programmes`),
+  createProgramme: (radioId: string, input: Record<string, unknown>) =>
+    request<{ programme: Programme }>(`/radios/${radioId}/programmes`, {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+  updateProgramme: (radioId: string, programmeId: string, input: Record<string, unknown>) =>
+    request<{ programme: Programme }>(`/radios/${radioId}/programmes/${programmeId}`, {
+      method: 'PATCH', body: JSON.stringify(input),
+    }),
+  deleteProgramme: (radioId: string, programmeId: string) =>
+    request(`/radios/${radioId}/programmes/${programmeId}`, { method: 'DELETE' }),
+  schedule: (slug: string) =>
+    request<ProgrammeNowNext & { timezone: string; programmes: (Programme & { djName: string | null })[] }>(
+      `/public/radios/${slug}/schedule`,
+    ),
+  pmConversations: (radioId: string) =>
+    request<{ conversations: PmConversation[]; unread: number }>(
+      `/radios/${radioId}/pm/conversations`,
+    ),
+  pmThread: (radioId: string, userId: string) =>
+    request<{ messages: PrivateMessage[]; other: { id: string; name: string } }>(
+      `/radios/${radioId}/pm/${userId}`,
+    ),
+  sendPm: (radioId: string, userId: string, body: string) =>
+    request<{ message: PrivateMessage }>(`/radios/${radioId}/pm/${userId}`, {
+      method: 'POST', body: JSON.stringify({ body }),
+    }),
+  blockPm: (radioId: string, userId: string) =>
+    request(`/radios/${radioId}/pm/${userId}/block`, { method: 'POST', body: '{}' }),
+  unblockPm: (radioId: string, userId: string) =>
+    request(`/radios/${radioId}/pm/${userId}/block`, { method: 'DELETE' }),
+  reportPm: (radioId: string, messageId: string) =>
+    request(`/radios/${radioId}/pm/messages/${messageId}/report`, { method: 'POST', body: '{}' }),
+  pmReports: (radioId: string) =>
+    request<{ conversations: { participants: string[]; messages: PrivateMessage[] }[] }>(
+      `/radios/${radioId}/pm/reports`,
+    ),
 
 };

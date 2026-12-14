@@ -16,6 +16,9 @@ import Djs from './panel/Djs';
 import Community from './panel/Community';
 import Stats from './panel/Stats';
 import Status from './panel/Status';
+import Commercial from './panel/Commercial';
+import { Domains, Schedule } from './panel/ScheduleDomains';
+import PrivateMessages from './panel/PrivateMessages';
 import type { RadioStats } from '@servidor-radio/shared';
 
 function useRoute() {
@@ -61,7 +64,11 @@ type PanelView =
   | 'pedidos'
   | 'chat'
   | 'estatisticas'
-  | 'estado';
+  | 'estado'
+  | 'comercial'
+  | 'grelha'
+  | 'dominios'
+  | 'mensagens';
 
 function Panel({ navigate }: { navigate: (to: string) => void }) {
   const [user, setUser] = useState<User | null>(null);
@@ -115,6 +122,10 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
               ['pedidos', '✉ Pedidos'],
               ['chat', '💬 Chat'],
               ['estatisticas', '📊 Estatísticas'],
+              ['grelha', '🗓️ Grelha'],
+              ['dominios', '🌐 Domínios'],
+              ['mensagens', '✉️ Mensagens'],
+              ['comercial', '💳 Plano e faturas'],
               ...(user.role === 'admin' ? [['estado', '🩺 Estado do servidor']] : []),
             ] as [PanelView, string][]
           ).map(([key, label]) => (
@@ -180,7 +191,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
 
         {error && <p className="error">{error}</p>}
 
-        {view !== 'dashboard' && view !== 'estado' && radios.length > 0 && (
+        {view !== 'dashboard' && view !== 'estado' && view !== 'comercial' && radios.length > 0 && (
           <label className="radio-selector">
             Rádio
             <select
@@ -195,13 +206,17 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
             </select>
           </label>
         )}
-        {view !== 'dashboard' && view !== 'estado' && radios.length === 0 && (
+        {view !== 'dashboard' && view !== 'estado' && view !== 'comercial' && radios.length === 0 && (
           <p className="muted">Cria primeiro uma rádio no Dashboard.</p>
         )}
         {view === 'estatisticas' && (
           <Stats radio={selectedRadio} isAdmin={user.role === 'admin'} />
         )}
         {view === 'estado' && user.role === 'admin' && <Status />}
+        {view === 'comercial' && <Commercial user={user} />}
+        {view === 'grelha' && selectedRadio && <Schedule radio={selectedRadio} />}
+        {view === 'dominios' && selectedRadio && <Domains radio={selectedRadio} />}
+        {view === 'mensagens' && selectedRadio && <PrivateMessages radio={selectedRadio} />}
         {view === 'biblioteca' && selectedRadio && <Library radio={selectedRadio} />}
         {view === 'playlists' && selectedRadio && <Playlists radio={selectedRadio} />}
         {view === 'locutores' && selectedRadio && (
@@ -533,6 +548,15 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
     api.team(slug).then((r) => setTeam(r.team)).catch(() => undefined);
   }, [slug]);
 
+  const [schedule, setSchedule] = useState<{
+    now: { title: string; startTime: string; endTime: string } | null;
+    next: { title: string; dayOfWeek: number; startTime: string } | null;
+    programmes: { id: string; dayOfWeek: number; startTime: string; endTime: string; title: string; djName: string | null }[];
+  } | null>(null);
+  useEffect(() => {
+    api.schedule(slug).then(setSchedule).catch(() => undefined);
+  }, [slug, now?.title]);
+
   const toggle = () => {
     const audio = audioRef.current;
     if (!audio || !now) return;
@@ -646,6 +670,34 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
               </ul>
             </div>
           )}
+          {schedule && schedule.programmes.length > 0 && (
+            <div className="history">
+              <h2>🗓️ Grelha de programas</h2>
+              <p className="muted">
+                Agora: <strong>{schedule.now ? schedule.now.title : 'AutoDJ'}</strong>
+                {schedule.next && (
+                  <> · A seguir: <strong>{schedule.next.title}</strong> (
+                    {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][schedule.next.dayOfWeek]}{' '}
+                    {schedule.next.startTime})</>
+                )}
+              </p>
+              <ul>
+                {schedule.programmes.map((programme) => (
+                  <li key={programme.id}>
+                    <span className="history-fallback">🗓️</span>
+                    <span>
+                      <strong>{programme.title}</strong>
+                      <span className="muted">
+                        {' '}· {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][programme.dayOfWeek]}{' '}
+                        {programme.startTime}–{programme.endTime}
+                        {programme.djName ? ` · 🎙️ ${programme.djName}` : ''}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {history.length > 0 && (
             <div className="history">
               <h2>Últimas músicas</h2>
@@ -684,6 +736,12 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             }}
             realtime={realtime}
             chatEnabled={now.chatEnabled}
+          />
+          <PrivateMessages
+            radio={{ id: now.radio.id, slug } as Radio}
+            presence={realtime.presence}
+            liveMessages={realtime.pmMessages}
+            unread={realtime.pmUnread}
           />
           <RequestBox
             slug={slug}

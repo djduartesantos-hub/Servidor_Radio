@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ChatPresenceEntry,
   NowPlaying,
+  PrivateMessage,
   RealtimeEvent,
   SongRequest,
 } from '@servidor-radio/shared';
@@ -22,6 +23,9 @@ export interface RadioRealtime {
   you: ChatPresenceEntry | null;
   error: string;
   sendChat: (body: string) => void;
+  pmMessages: PrivateMessage[];
+  pmUnread: number;
+  sendPm: (toUserId: string, body: string) => void;
   refreshRequests: () => void;
 }
 
@@ -33,6 +37,8 @@ export function useRadioRealtime(slug: string, guestName: string): RadioRealtime
   const [requests, setRequests] = useState<SongRequest[]>([]);
   const [you, setYou] = useState<ChatPresenceEntry | null>(null);
   const [error, setError] = useState('');
+  const [pmMessages, setPmMessages] = useState<PrivateMessage[]>([]);
+  const [pmUnread, setPmUnread] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
   const nameRef = useRef(guestName);
   nameRef.current = guestName;
@@ -108,6 +114,14 @@ export function useRadioRealtime(slug: string, guestName: string): RadioRealtime
           case 'requests':
             setRequests(data.requests);
             break;
+          case 'pm-message':
+            setPmMessages((prev) =>
+              prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message],
+            );
+            break;
+          case 'pm-unread':
+            setPmUnread(data.unread);
+            break;
           case 'error':
             setError(data.error);
             break;
@@ -163,8 +177,18 @@ export function useRadioRealtime(slug: string, guestName: string): RadioRealtime
     [slug],
   );
 
+  const sendPm = useCallback((toUserId: string, body: string) => {
+    const socket = socketRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'pm', toUserId, body }));
+    }
+  }, []);
+
   return {
     connected,
+    pmMessages,
+    pmUnread,
+    sendPm,
     nowPlaying,
     messages,
     presence,
