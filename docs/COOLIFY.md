@@ -58,6 +58,24 @@ segredos gerados pelo Coolify, HTTPS automático e restart após reboot.
 7. Depois de testar: muda `SEED_DEMO` para `false` nas variáveis e faz
    redeploy (senão a rádio demo volta se a apagares).
 
+### Ainda não tens domínio?
+
+Dá para testar já, sem comprar nada:
+
+- `HARBOR_PUBLIC_HOST` = o **IP da VPS** (só os números, ex. `203.0.113.10`).
+- `PLATFORM_DOMAIN` = `<IP>.sslip.io` (ex. `203.0.113.10.sslip.io`).
+- Em **Domains**, usa os domínios gerados pelo Coolify para os serviços
+  **web** e **api** (porta 8000) — são endereços temporários do tipo
+  `....sslip.io`. Se não aparecerem gerados, adiciona-os manualmente
+  nesse formato.
+- O HTTPS pode não ficar válido nestes endereços temporários e o browser
+  pode avisar — chega para testar tudo, mas não para vender.
+
+Quando comprares um domínio (à volta de 10 €/ano): apontas
+`painel.`/`stream.`/`live.` para o IP da VPS, trocas os domínios no
+Coolify, atualizas `HARBOR_PUBLIC_HOST` e `PLATFORM_DOMAIN` e fazes
+redeploy. Os dados e as rádios ficam onde estão.
+
 ## O que fica automático
 
 - **HTTPS** (Let's Encrypt via proxy do Coolify) para painel e stream —
