@@ -26,7 +26,16 @@ import {
   sendChatMessage,
   systemChatMessage,
 } from './community.js';
-import { RealtimeHub } from './realtime.js';
+import { RealtimeHub, type RealtimeDeps } from './realtime.js';
+import {
+  BillingService,
+  effectiveLimits,
+  pmUnreadCount,
+  sendPrivateMessage,
+  type DnsResolver,
+  type Mailer,
+} from './commercial.js';
+import { registerCommercialRoutes } from './commercial-routes.js';
 import {
   hashPassword,
   passwordPolicyError,
@@ -68,6 +77,7 @@ declare module 'fastify' {
   }
   interface FastifyInstance {
     realtime: RealtimeHub;
+    billing: BillingService;
   }
 }
 
@@ -154,10 +164,18 @@ function fail(reply: FastifyReply, status: number, error: string) {
   return reply.code(status).send({ error });
 }
 
+export interface BuildAppOptions {
+  /** Relógio injetável (faturação/grelha; testes com relógio fake). */
+  now?: () => Date;
+  dns?: DnsResolver;
+  mailer?: Mailer | null;
+}
+
 export async function buildApp(
   config: Config,
   store: Store,
   orchestrator: Orchestrator | null = null,
+  options: BuildAppOptions = {},
 ): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const app = Fastify({
@@ -319,6 +337,7 @@ export async function buildApp(
   /* ---------- tempo real (WebSocket) + comunidade ---------- */
   const nowPlayingFor = (radio: Radio): NowPlaying => ({
     radio: {
+      id: radio.id,
       slug: radio.slug,
       name: radio.name,
       description: radio.description,
@@ -343,10 +362,29 @@ export async function buildApp(
   const requestsFor = async (radio: Radio): Promise<SongRequest[]> =>
     publicRequests((await expireStaleRequests(store, radio)).slice(0, 30));
 
-  const hub = new RealtimeHub(config, store, { nowPlayingFor, requestsFor });
+  const hubDeps: RealtimeDeps = { nowPlayingFor, requestsFor };
+  const hub = new RealtimeHub(config, store, hubDeps);
   hub.attach(app.server);
   app.decorate('realtime', hub);
   app.addHook('onClose', async () => hub.close());
+
+  // Faturação/comercial (Fase 6): suspensão/reativação sincroniza streaming.
+  const billing = new BillingService({
+    store,
+    config,
+    now: options.now,
+    dns: options.dns,
+    mailer: options.mailer,
+    hooks: { onRadioStatusChanged: async (radio) => syncStream(radio) },
+  });
+  app.decorate('billing', billing);
+  app.addHook('onClose', async () => billing.stop());
+  hubDeps.onPrivateMessage = async (radio, identity, toUserId, body) => {
+    const other = await store.findUserById(toUserId);
+    if (!other) throw new Error('utilizador não encontrado');
+    return sendPrivateMessage(store, radio, identity, other, body);
+  };
+  hubDeps.pmUnreadFor = (radio, userId) => pmUnreadCount(store, radio.id, userId);
   orchestrator?.setNowPlayingListener((radio) => hub.broadcastNowPlaying(radio));
 
   /** Utilizador do token, se houver (rotas públicas com auth opcional). */
@@ -475,6 +513,13 @@ export async function buildApp(
   app.get('/radios', { preHandler: requireAuth }, async (req, reply) => {
     const user = await currentUser(req);
     if (!user) return fail(reply, 401, 'não autenticado');
+    if (user.role === 'revendedor') {
+      // Revendedor vê as rádios dos seus clientes (gestão comercial).
+      const clients = (await store.listUsers()).filter((u) => u.resellerId === user.id);
+      const radios: Radio[] = [];
+      for (const client of clients) radios.push(...(await store.listRadios(client.id)));
+      return { radios };
+    }
     const radios = await store.listRadios(user.role === 'admin' ? undefined : user.id);
     return { radios };
   });
@@ -491,18 +536,19 @@ export async function buildApp(
     if (RESERVED_SLUGS.includes(data.slug)) return fail(reply, 400, 'slug reservado');
     if (await store.findRadioBySlug(data.slug)) return fail(reply, 409, 'slug já em uso');
 
-    // Quotas do plano, aplicadas no servidor.
+    // Quotas do plano (ou override do admin), aplicadas no servidor.
     if (user.role !== 'admin') {
+      const limits = await effectiveLimits(store, user);
       const mine = await store.listRadios(user.id);
-      if (mine.length >= user.maxRadios) return fail(reply, 403, 'limite de rádios do plano atingido');
-      if (data.maxListeners > user.maxListenersPerRadio) {
-        return fail(reply, 403, `máximo de ${user.maxListenersPerRadio} ouvintes no teu plano`);
+      if (mine.length >= limits.maxRadios) return fail(reply, 403, 'limite de rádios do plano atingido');
+      if (data.maxListeners > limits.maxListenersPerRadio) {
+        return fail(reply, 403, `máximo de ${limits.maxListenersPerRadio} ouvintes no teu plano`);
       }
-      if (data.bitrateKbps > user.maxBitrateKbps) {
-        return fail(reply, 403, `bitrate máximo do plano: ${user.maxBitrateKbps} kbps`);
+      if (data.bitrateKbps > limits.maxBitrateKbps) {
+        return fail(reply, 403, `bitrate máximo do plano: ${limits.maxBitrateKbps} kbps`);
       }
-      if (data.diskQuotaMb > user.maxDiskMb) {
-        return fail(reply, 403, `espaço máximo do plano: ${user.maxDiskMb} MB`);
+      if (data.diskQuotaMb > limits.maxDiskMb) {
+        return fail(reply, 403, `espaço máximo do plano: ${limits.maxDiskMb} MB`);
       }
     }
 
@@ -553,15 +599,24 @@ export async function buildApp(
       .safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, parsed.error.issues[0]?.message ?? 'dados inválidos');
     if (user.role !== 'admin') {
+      const limits = await effectiveLimits(store, user);
       const merged = { ...radio, ...parsed.data };
-      if (merged.maxListeners > user.maxListenersPerRadio) {
-        return fail(reply, 403, `máximo de ${user.maxListenersPerRadio} ouvintes no teu plano`);
+      if (merged.maxListeners > limits.maxListenersPerRadio) {
+        return fail(reply, 403, `máximo de ${limits.maxListenersPerRadio} ouvintes no teu plano`);
       }
-      if (merged.bitrateKbps > user.maxBitrateKbps) {
-        return fail(reply, 403, `bitrate máximo do plano: ${user.maxBitrateKbps} kbps`);
+      if (merged.bitrateKbps > limits.maxBitrateKbps) {
+        return fail(reply, 403, `bitrate máximo do plano: ${limits.maxBitrateKbps} kbps`);
       }
-      if (merged.diskQuotaMb > user.maxDiskMb) {
-        return fail(reply, 403, `espaço máximo do plano: ${user.maxDiskMb} MB`);
+      if (merged.diskQuotaMb > limits.maxDiskMb) {
+        return fail(reply, 403, `espaço máximo do plano: ${limits.maxDiskMb} MB`);
+      }
+      // Funcionalidades do plano: não ligar chat/pedidos se o plano não inclui.
+      const settingsPatch = parsed.data.settings;
+      if (settingsPatch?.chatEnabled && !limits.chatEnabled) {
+        return fail(reply, 403, 'o plano não inclui chat');
+      }
+      if (settingsPatch?.requestsEnabled && !limits.requestsEnabled) {
+        return fail(reply, 403, 'o plano não inclui pedidos musicais');
       }
     }
     const { settings: settingsPatch, ...radioPatch } = parsed.data;
@@ -1002,6 +1057,13 @@ export async function buildApp(
     if (djPolicyError) return fail(reply, 400, djPolicyError);
     if (await store.findDjByUsername(radio.id, parsed.data.username)) {
       return fail(reply, 409, 'utilizador já existe nesta rádio');
+    }
+    const owner = await store.findUserById(radio.ownerId);
+    if (owner && owner.role !== 'admin') {
+      const limits = await effectiveLimits(store, owner);
+      if ((await store.listDjs(radio.id)).length >= limits.maxDjs) {
+        return fail(reply, 403, `limite de locutores do plano atingido (${limits.maxDjs})`);
+      }
     }
     const { password, ...rest } = parsed.data;
     const dj = await store.createDj({
@@ -1478,7 +1540,14 @@ export async function buildApp(
   app.get('/stats/summary', { preHandler: requireAuth }, async (req, reply) => {
     const user = await currentUser(req);
     if (!user) return fail(reply, 401, 'não autenticado');
-    const radios = await store.listRadios(user.role === 'admin' ? undefined : user.id);
+    let radios: Radio[];
+    if (user.role === 'revendedor') {
+      const clients = (await store.listUsers()).filter((u) => u.resellerId === user.id);
+      radios = [];
+      for (const client of clients) radios.push(...(await store.listRadios(client.id)));
+    } else {
+      radios = await store.listRadios(user.role === 'admin' ? undefined : user.id);
+    }
     const stats = await loadStats(radios, (req.query as { period?: string }).period);
     return { stats };
   });
@@ -1552,6 +1621,28 @@ export async function buildApp(
     if (!(await requireAdmin(req, reply))) return reply;
     const limit = Math.min(200, Math.max(1, Number((req.query as { limit?: string }).limit ?? 50) || 50));
     return { events: await store.listSystemEvents(limit) };
+  });
+
+  // ---------- Comercial, domínios, grelha e PMs (Fase 6) ----------
+  registerCommercialRoutes(app, {
+    config,
+    store,
+    billing,
+    requireAuth,
+    currentUser,
+    fail,
+    canManageRadio: canManage,
+    syncStream,
+    loadStats,
+    nowPlayingFor,
+    clientIp,
+    deliverPm: async (radio, message) => {
+      hub.sendToUser(radio.id, message.toUserId, { type: 'pm-message', message });
+      hub.sendToUser(radio.id, message.toUserId, {
+        type: 'pm-unread',
+        unread: await pmUnreadCount(store, radio.id, message.toUserId),
+      });
+    },
   });
 
   const healthReport = async (): Promise<HealthReport> => {

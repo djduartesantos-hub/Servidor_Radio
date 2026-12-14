@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatPresenceEntry,
   NowPlaying,
+  PrivateMessage,
   Radio,
   RealtimeEvent,
   SongRequest,
@@ -47,6 +48,15 @@ export interface RealtimeDeps {
   nowPlayingFor: (radio: Radio) => NowPlaying;
   /** Fila de pedidos pública da rádio. */
   requestsFor: (radio: Radio) => Promise<SongRequest[]>;
+  /** Envia uma PM (regras em commercial.ts); devolve a mensagem guardada. */
+  onPrivateMessage?: (
+    radio: Radio,
+    identity: ChatIdentity,
+    toUserId: string,
+    body: string,
+  ) => Promise<PrivateMessage>;
+  /** PMs não lidas do utilizador nesta rádio. */
+  pmUnreadFor?: (radio: Radio, userId: string) => Promise<number>;
 }
 
 const clientIp = (req: IncomingMessage): string => {
@@ -171,19 +181,53 @@ export class RealtimeHub {
         messages: await this.store.listChat(radio.id, 50),
       });
       this.send(client, { type: 'requests', requests: await this.deps.requestsFor(radio) });
+      if (client.identity.userId && this.deps.pmUnreadFor) {
+        this.send(client, {
+          type: 'pm-unread',
+          unread: await this.deps.pmUnreadFor(radio, client.identity.userId),
+        });
+      }
       this.broadcastPresence(client.slug);
     })();
   }
 
   private async onMessage(client: Client, raw: string): Promise<void> {
-    let parsed: { type?: string; body?: string };
+    let parsed: { type?: string; body?: string; toUserId?: string };
     try {
-      parsed = JSON.parse(raw) as { type?: string; body?: string };
+      parsed = JSON.parse(raw) as { type?: string; body?: string; toUserId?: string };
     } catch {
       return;
     }
     if (parsed.type === 'ping') {
       this.send(client, { type: 'pong' });
+      return;
+    }
+    if (parsed.type === 'pm') {
+      if (typeof parsed.body !== 'string' || typeof parsed.toUserId !== 'string') return;
+      if (!this.chatRateOk(client)) {
+        this.send(client, { type: 'error', error: 'estás a escrever depressa demais' });
+        return;
+      }
+      const radio = await this.store.findRadioById(client.radioId);
+      if (!radio || !this.deps.onPrivateMessage) return;
+      try {
+        const message = await this.deps.onPrivateMessage(
+          radio, client.identity, parsed.toUserId, parsed.body,
+        );
+        this.send(client, { type: 'pm-message', message });
+        this.sendToUser(radio.id, message.toUserId, { type: 'pm-message', message });
+        if (this.deps.pmUnreadFor) {
+          this.sendToUser(radio.id, message.toUserId, {
+            type: 'pm-unread',
+            unread: await this.deps.pmUnreadFor(radio, message.toUserId),
+          });
+        }
+      } catch (err) {
+        this.send(client, {
+          type: 'error',
+          error: err instanceof Error ? err.message : 'não foi possível enviar a PM',
+        });
+      }
       return;
     }
     if (parsed.type !== 'chat' || typeof parsed.body !== 'string') return;
@@ -278,6 +322,15 @@ export class RealtimeHub {
   broadcast(slug: string, event: RealtimeEvent): void {
     for (const client of this.clients) {
       if (client.slug === slug) this.send(client, event);
+    }
+  }
+
+  /** Entrega um evento só às ligações de um utilizador numa rádio (PMs). */
+  sendToUser(radioId: string, userId: string, event: RealtimeEvent): void {
+    for (const client of this.clients) {
+      if (client.radioId === radioId && client.identity.userId === userId) {
+        this.send(client, event);
+      }
     }
   }
 

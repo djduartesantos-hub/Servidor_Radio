@@ -13,6 +13,7 @@ import {
   parseIcecastStatus,
 } from './streaming.js';
 import { buildRotationQueue, seededRng } from './library.js';
+import { programmeNowNext } from './commercial.js';
 import { DEFAULT_ROTATION } from '@servidor-radio/shared';
 
 /**
@@ -239,6 +240,8 @@ export interface OrchestratorOptions {
   fetchIcecastStatus?: () => Promise<unknown>;
   logger?: Pick<Console, 'info' | 'warn' | 'error'>;
   /** Registo de eventos do sistema (Fase 5); por omissão grava no store. */
+  /** Relógio injetável (grelha de programas; testes com relógio fake). */
+  now?: () => Date;
   onSystemEvent?: (event: {
     kind: string;
     level: 'info' | 'warn' | 'error';
@@ -279,6 +282,9 @@ export class Orchestrator {
   };
   private readonly onSystemEvent?: OrchestratorOptions['onSystemEvent'];
   private pollTimer: unknown = null;
+  private programmeTimer: unknown = null;
+  private readonly nowFn: () => Date;
+  private programmeByRadio = new Map<string, string | null>();
   private shuttingDown = false;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -293,6 +299,7 @@ export class Orchestrator {
     this.scheduler = opts.scheduler ?? realScheduler;
     this.log = opts.logger ?? console;
     this.onSystemEvent = opts.onSystemEvent;
+    this.nowFn = opts.now ?? (() => new Date());
     this.dataDir = resolve(config.orchestrator.dataDir);
     this.fetchStatus =
       opts.fetchIcecastStatus ??
@@ -405,6 +412,11 @@ export class Orchestrator {
         void this.pollIcecastOnce().catch(() => undefined);
       }, interval);
     }
+    // Grelha de programas: a cada minuto, se o programa no ar mudou,
+    // regenera a playlist (reload watch, sem derrubar ouvintes).
+    this.programmeTimer = this.scheduler.setInterval(() => {
+      void this.checkProgrammes().catch(() => undefined);
+    }, 60_000);
     this.log.info('[orquestrador] iniciado');
     this.emitEvent('orchestrator.started', 'info', null, 'Orquestrador de streaming iniciado');
   }
@@ -412,6 +424,7 @@ export class Orchestrator {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     if (this.pollTimer) this.scheduler.clearInterval(this.pollTimer);
+    if (this.programmeTimer) this.scheduler.clearInterval(this.programmeTimer);
     for (const rt of this.runtimes.values()) this.stopProcess(rt);
     this.icecast.generation += 1;
     if (this.icecast.restartTimer) this.scheduler.clearTimeout(this.icecast.restartTimer);
@@ -474,6 +487,31 @@ export class Orchestrator {
       this.startProcess(rt);
     }
     // Playlist/limites apenas: ficheiros já atualizados, processo continua.
+  }
+
+  /**
+   * Verifica transições da grelha: quando o programa no ar muda (e tem
+   * playlist própria, ou deixa de ter), regenera a fila do AutoDJ.
+   * O Liquidsoap apanha o playlist.m3u novo via reload watch.
+   */
+  async checkProgrammes(): Promise<string[]> {
+    const changed: string[] = [];
+    for (const radio of await this.store.listRadios()) {
+      if (radio.status !== 'active' || !radio.streamEnabled) continue;
+      const programmes = await this.store.listProgrammes(radio.id).catch(() => []);
+      if (programmes.length === 0) continue;
+      const current = programmeNowNext(programmes, radio.timezone, this.nowFn()).now;
+      const currentId = current?.id ?? null;
+      if (this.programmeByRadio.get(radio.id) !== currentId) {
+        this.programmeByRadio.set(radio.id, currentId);
+        await this.syncRadio(radio);
+        changed.push(radio.slug);
+        this.log.info(
+          `[orquestrador] ${radio.slug}: programa agora é ${current ? `"${current.title}"` : 'AutoDJ predefinido'}`,
+        );
+      }
+    }
+    return changed;
   }
 
   /** Apaga a rádio do streaming: para o processo e limpa a pasta. */
@@ -551,7 +589,17 @@ export class Orchestrator {
 
     // Fila de rotação: playlist predefinida (com pesos/regras/jingles) ou,
     // sem playlist predefinida, toda a biblioteca em shuffle.
-    const defaultPlaylist = await this.store.getDefaultPlaylist(radio.id);
+    // Grelha de programas: playlist do programa no ar ganha à predefinida.
+    const programmes = await this.store.listProgrammes(radio.id).catch(() => []);
+    const currentProgramme = programmeNowNext(programmes, radio.timezone, this.nowFn()).now;
+    this.programmeByRadio.set(radio.id, currentProgramme?.id ?? null);
+    const scheduledPlaylist = currentProgramme?.playlistId
+      ? await this.store.findPlaylistById(currentProgramme.playlistId)
+      : null;
+    const defaultPlaylist =
+      scheduledPlaylist && scheduledPlaylist.radioId === radio.id
+        ? scheduledPlaylist
+        : await this.store.getDefaultPlaylist(radio.id);
     let queue;
     if (defaultPlaylist) {
       const entries = await this.store.listPlaylistTracks(defaultPlaylist.id);
