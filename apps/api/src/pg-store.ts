@@ -1,6 +1,8 @@
 import pg from 'pg';
 import type {
   ChatMessage,
+  ChatModerator,
+  ChatSanction,
   DjSession,
   PlayHistoryEntry,
   Playlist,
@@ -10,9 +12,11 @@ import type {
   Track,
 } from '@servidor-radio/shared';
 import {
+  normalizeChatMessage,
   normalizeDj,
   normalizePlaylist,
   normalizeRadio,
+  normalizeRequest,
   normalizeTrack,
   type RadioDjRecord,
   type Store,
@@ -34,7 +38,7 @@ function fromRow<T>(row: Row): T {
 }
 
 /** Colunas JSONB: o node-pg não serializa arrays de objetos como JSON. */
-const JSON_COLUMNS = new Set(['rotation', 'schedules']);
+const JSON_COLUMNS = new Set(['rotation', 'schedules', 'settings', 'mentions']);
 const dbValue = (key: string, value: unknown) =>
   JSON_COLUMNS.has(key) && value !== null && value !== undefined ? JSON.stringify(value) : value;
 
@@ -150,24 +154,123 @@ export class PgStore implements Store {
     );
     return Number(rows[0]?.total ?? 0);
   }
-  listRequests(radioId: string) {
-    return this.many<SongRequest>(
+  async listRequests(radioId: string) {
+    const rows = await this.many<SongRequest>(
       'SELECT * FROM song_requests WHERE radio_id = $1 ORDER BY created_at DESC LIMIT 100',
       [radioId],
     );
+    return rows.map(normalizeRequest);
   }
-  createRequest(input: Omit<SongRequest, 'id' | 'createdAt'>) {
-    return this.insert<SongRequest>('song_requests', { ...input });
+  async createRequest(
+    input: Omit<SongRequest, 'id' | 'createdAt' | 'updatedAt' | 'playedAt'> &
+      Partial<Pick<SongRequest, 'playedAt'>>,
+  ) {
+    return normalizeRequest(
+      await this.insert<SongRequest>('song_requests', {
+        ...input,
+        playedAt: input.playedAt ?? null,
+      }),
+    );
+  }
+  async findRequestById(id: string) {
+    const request = await this.one<SongRequest>('SELECT * FROM song_requests WHERE id = $1', [id]);
+    return request ? normalizeRequest(request) : null;
+  }
+  async updateRequest(id: string, patch: Partial<SongRequest>) {
+    const request = await this.update<SongRequest>('song_requests', id, { ...patch }, true);
+    return request ? normalizeRequest(request) : null;
   }
   async listChat(radioId: string, limit: number) {
     const rows = await this.many<ChatMessage>(
       'SELECT * FROM chat_messages WHERE radio_id = $1 ORDER BY created_at DESC LIMIT $2',
       [radioId, limit],
     );
-    return rows.reverse();
+    return rows.reverse().map(normalizeChatMessage);
   }
-  createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>) {
-    return this.insert<ChatMessage>('chat_messages', { ...input });
+  async createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>) {
+    return normalizeChatMessage(
+      await this.insert<ChatMessage>('chat_messages', { ...input }),
+    );
+  }
+  async findChatMessageById(id: string) {
+    const message = await this.one<ChatMessage>('SELECT * FROM chat_messages WHERE id = $1', [id]);
+    return message ? normalizeChatMessage(message) : null;
+  }
+  async deleteChatMessage(id: string) {
+    const { rows } = await this.pool.query(
+      `UPDATE chat_messages
+       SET deleted = true, body = '🚫 mensagem removida pela moderação', mentions = '[]'::jsonb
+       WHERE id = $1 RETURNING *`,
+      [id],
+    );
+    return rows[0] ? normalizeChatMessage(fromRow<ChatMessage>(rows[0])) : null;
+  }
+  async pruneChat(radioId: string, olderThanIso: string) {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM chat_messages WHERE radio_id = $1 AND created_at < $2',
+      [radioId, olderThanIso],
+    );
+    return rowCount ?? 0;
+  }
+
+  /* Moderação de chat */
+  listModerators(radioId: string) {
+    return this.many<ChatModerator>(
+      'SELECT * FROM chat_moderators WHERE radio_id = $1 ORDER BY created_at',
+      [radioId],
+    );
+  }
+  async addModerator(input: Omit<ChatModerator, 'id' | 'createdAt'>) {
+    const { rows } = await this.pool.query(
+      `INSERT INTO chat_moderators (radio_id, user_id, user_name, user_email)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (radio_id, user_id) DO UPDATE SET user_name = EXCLUDED.user_name
+       RETURNING *`,
+      [input.radioId, input.userId, input.userName, input.userEmail],
+    );
+    return fromRow<ChatModerator>(rows[0]);
+  }
+  async removeModerator(radioId: string, userId: string) {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM chat_moderators WHERE radio_id = $1 AND user_id = $2',
+      [radioId, userId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+  async isModerator(radioId: string, userId: string) {
+    const { rows } = await this.pool.query(
+      'SELECT 1 FROM chat_moderators WHERE radio_id = $1 AND user_id = $2',
+      [radioId, userId],
+    );
+    return rows.length > 0;
+  }
+  listSanctions(radioId: string) {
+    return this.many<ChatSanction>(
+      'SELECT * FROM chat_sanctions WHERE radio_id = $1 ORDER BY created_at DESC',
+      [radioId],
+    );
+  }
+  createSanction(input: Omit<ChatSanction, 'id' | 'createdAt'>) {
+    return this.insert<ChatSanction>('chat_sanctions', { ...input });
+  }
+  async deleteSanction(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM chat_sanctions WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  findActiveSanction(
+    radioId: string,
+    kind: 'mute' | 'ban',
+    userId: string | null,
+    ip: string | null,
+  ) {
+    return this.one<ChatSanction>(
+      `SELECT * FROM chat_sanctions
+       WHERE radio_id = $1 AND kind = $2
+         AND (expires_at IS NULL OR expires_at > now())
+         AND (($3::uuid IS NOT NULL AND user_id = $3) OR ($4::text IS NOT NULL AND ip = $4))
+       ORDER BY created_at DESC LIMIT 1`,
+      [radioId, kind, userId, ip],
+    );
   }
   async listDefaultPlaylistTracks(radioId: string) {
     const playlist = await this.getDefaultPlaylist(radioId);

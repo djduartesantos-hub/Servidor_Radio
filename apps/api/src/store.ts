@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  DEFAULT_RADIO_SETTINGS,
   DEFAULT_ROTATION,
   type ChatMessage,
+  type ChatModerator,
+  type ChatSanction,
   type DjSession,
   type PlayHistoryEntry,
   type Playlist,
@@ -41,9 +44,34 @@ export interface Store {
   /** Bytes ocupados pela biblioteca da rádio (áudio + capas). */
   diskUsageBytes(radioId: string): Promise<number>;
   listRequests(radioId: string): Promise<SongRequest[]>;
-  createRequest(input: Omit<SongRequest, 'id' | 'createdAt'>): Promise<SongRequest>;
+  createRequest(
+    input: Omit<SongRequest, 'id' | 'createdAt' | 'updatedAt' | 'playedAt'> &
+      Partial<Pick<SongRequest, 'playedAt'>>,
+  ): Promise<SongRequest>;
+  findRequestById(id: string): Promise<SongRequest | null>;
+  updateRequest(id: string, patch: Partial<SongRequest>): Promise<SongRequest | null>;
   listChat(radioId: string, limit: number): Promise<ChatMessage[]>;
   createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>): Promise<ChatMessage>;
+  findChatMessageById(id: string): Promise<ChatMessage | null>;
+  /** Apaga (soft-delete) uma mensagem: corpo substituído, registo mantido. */
+  deleteChatMessage(id: string): Promise<ChatMessage | null>;
+  /** Remove mensagens mais antigas que a data (retenção). Devolve quantas. */
+  pruneChat(radioId: string, olderThanIso: string): Promise<number>;
+  /* Moderação de chat (Fase 3/4) */
+  listModerators(radioId: string): Promise<ChatModerator[]>;
+  addModerator(input: Omit<ChatModerator, 'id' | 'createdAt'>): Promise<ChatModerator>;
+  removeModerator(radioId: string, userId: string): Promise<boolean>;
+  isModerator(radioId: string, userId: string): Promise<boolean>;
+  listSanctions(radioId: string): Promise<ChatSanction[]>;
+  createSanction(input: Omit<ChatSanction, 'id' | 'createdAt'>): Promise<ChatSanction>;
+  deleteSanction(id: string): Promise<boolean>;
+  /** Sanção ativa (mute/ban) para a conta e/ou IP, se existir. */
+  findActiveSanction(
+    radioId: string,
+    kind: 'mute' | 'ban',
+    userId: string | null,
+    ip: string | null,
+  ): Promise<ChatSanction | null>;
   /** Faixas da playlist predefinida da rádio (vazio = usar toda a biblioteca). */
   listDefaultPlaylistTracks(radioId: string): Promise<Track[]>;
   addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>): Promise<PlayHistoryEntry>;
@@ -78,10 +106,50 @@ const now = () => new Date().toISOString();
 
 /** Preenche defaults de campos novos em registos antigos/legados. */
 export function normalizeRadio(radio: Radio): Radio {
+  const settings =
+    typeof radio.settings === 'string'
+      ? (JSON.parse(radio.settings) as Radio['settings'])
+      : radio.settings;
   return {
     ...radio,
     timezone: radio.timezone || 'Europe/Lisbon',
     allowDjOutsideSchedule: radio.allowDjOutsideSchedule ?? false,
+    settings: { ...DEFAULT_RADIO_SETTINGS, ...(settings ?? {}) },
+  };
+}
+
+export function normalizeRequest(request: SongRequest): SongRequest {
+  return {
+    ...request,
+    trackTitle: request.trackTitle ?? null,
+    trackArtist: request.trackArtist ?? null,
+    requestedByUserId: request.requestedByUserId ?? null,
+    requesterKey: request.requesterKey ?? null,
+    updatedAt: request.updatedAt ?? request.createdAt,
+    playedAt: request.playedAt ?? null,
+  };
+}
+
+const LEGACY_CHAT_ROLES: Record<string, ChatMessage['authorRole']> = {
+  admin: 'admin',
+  cliente: 'dono',
+  locutor: 'locutor',
+  ouvinte: 'ouvinte',
+};
+
+export function normalizeChatMessage(message: ChatMessage): ChatMessage {
+  const mentions =
+    typeof message.mentions === 'string'
+      ? (JSON.parse(message.mentions) as string[])
+      : message.mentions;
+  return {
+    ...message,
+    authorRole: LEGACY_CHAT_ROLES[message.authorRole] ?? message.authorRole ?? 'ouvinte',
+    authorId: message.authorId ?? null,
+    avatarColor: message.avatarColor || '#1db954',
+    isSystem: message.isSystem ?? false,
+    mentions: mentions ?? [],
+    deleted: message.deleted ?? false,
   };
 }
 
@@ -143,6 +211,8 @@ export class MemoryStore implements Store {
   private playlistTracks = new Map<string, { trackId: string; position: number; weight: number }[]>();
   private djs = new Map<string, RadioDjRecord>();
   private djSessions: DjSession[] = [];
+  private moderators: ChatModerator[] = [];
+  private sanctions: ChatSanction[] = [];
 
   async createUser(input: Omit<UserRecord, 'id' | 'createdAt'>) {
     const user: UserRecord = { ...input, id: randomUUID(), createdAt: now() };
@@ -188,6 +258,10 @@ export class MemoryStore implements Store {
       if (dj.radioId === id) this.djs.delete(dj.id);
     }
     this.djSessions = this.djSessions.filter((s) => s.radioId !== id);
+    this.chat = this.chat.filter((m) => m.radioId !== id);
+    this.requests = this.requests.filter((r) => r.radioId !== id);
+    this.moderators = this.moderators.filter((m) => m.radioId !== id);
+    this.sanctions = this.sanctions.filter((x) => x.radioId !== id);
     return this.radios.delete(id);
   }
   async listTracks(radioId: string) {
@@ -225,20 +299,121 @@ export class MemoryStore implements Store {
       .reduce((sum, t) => sum + Number(t.sizeBytes ?? 0), 0);
   }
   async listRequests(radioId: string) {
-    return this.requests.filter((r) => r.radioId === radioId);
+    return this.requests
+      .filter((r) => r.radioId === radioId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 100);
   }
-  async createRequest(input: Omit<SongRequest, 'id' | 'createdAt'>) {
-    const req: SongRequest = { ...input, id: randomUUID(), createdAt: now() };
+  async createRequest(
+    input: Omit<SongRequest, 'id' | 'createdAt' | 'updatedAt' | 'playedAt'> &
+      Partial<Pick<SongRequest, 'playedAt'>>,
+  ) {
+    const req = normalizeRequest({
+      ...input,
+      playedAt: input.playedAt ?? null,
+      id: randomUUID(),
+      createdAt: now(),
+      updatedAt: now(),
+    });
     this.requests.push(req);
     return req;
+  }
+  async findRequestById(id: string) {
+    return this.requests.find((r) => r.id === id) ?? null;
+  }
+  async updateRequest(id: string, patch: Partial<SongRequest>) {
+    const index = this.requests.findIndex((r) => r.id === id);
+    if (index < 0) return null;
+    const updated = normalizeRequest({
+      ...this.requests[index],
+      ...patch,
+      id,
+      updatedAt: now(),
+    });
+    this.requests[index] = updated;
+    return updated;
   }
   async listChat(radioId: string, limit: number) {
     return this.chat.filter((m) => m.radioId === radioId).slice(-limit);
   }
   async createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>) {
-    const msg: ChatMessage = { ...input, id: randomUUID(), createdAt: now() };
+    const msg = normalizeChatMessage({ ...input, id: randomUUID(), createdAt: now() });
     this.chat.push(msg);
     return msg;
+  }
+  async findChatMessageById(id: string) {
+    return this.chat.find((m) => m.id === id) ?? null;
+  }
+  async deleteChatMessage(id: string) {
+    const msg = this.chat.find((m) => m.id === id);
+    if (!msg) return null;
+    msg.deleted = true;
+    msg.body = '🚫 mensagem removida pela moderação';
+    msg.mentions = [];
+    return msg;
+  }
+  async pruneChat(radioId: string, olderThanIso: string) {
+    const before = this.chat.length;
+    this.chat = this.chat.filter(
+      (m) => !(m.radioId === radioId && m.createdAt < olderThanIso),
+    );
+    return before - this.chat.length;
+  }
+
+  /* Moderação de chat */
+  async listModerators(radioId: string) {
+    return this.moderators.filter((m) => m.radioId === radioId);
+  }
+  async addModerator(input: Omit<ChatModerator, 'id' | 'createdAt'>) {
+    const existing = this.moderators.find(
+      (m) => m.radioId === input.radioId && m.userId === input.userId,
+    );
+    if (existing) return existing;
+    const moderator: ChatModerator = { ...input, id: randomUUID(), createdAt: now() };
+    this.moderators.push(moderator);
+    return moderator;
+  }
+  async removeModerator(radioId: string, userId: string) {
+    const before = this.moderators.length;
+    this.moderators = this.moderators.filter(
+      (m) => !(m.radioId === radioId && m.userId === userId),
+    );
+    return this.moderators.length < before;
+  }
+  async isModerator(radioId: string, userId: string) {
+    return this.moderators.some((m) => m.radioId === radioId && m.userId === userId);
+  }
+  async listSanctions(radioId: string) {
+    return this.sanctions
+      .filter((x) => x.radioId === radioId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  async createSanction(input: Omit<ChatSanction, 'id' | 'createdAt'>) {
+    const sanction: ChatSanction = { ...input, id: randomUUID(), createdAt: now() };
+    this.sanctions.push(sanction);
+    return sanction;
+  }
+  async deleteSanction(id: string) {
+    const before = this.sanctions.length;
+    this.sanctions = this.sanctions.filter((x) => x.id !== id);
+    return this.sanctions.length < before;
+  }
+  async findActiveSanction(
+    radioId: string,
+    kind: 'mute' | 'ban',
+    userId: string | null,
+    ip: string | null,
+  ) {
+    const nowIso = now();
+    return (
+      this.sanctions.find(
+        (x) =>
+          x.radioId === radioId &&
+          x.kind === kind &&
+          (!x.expiresAt || x.expiresAt > nowIso) &&
+          ((userId && x.userId === userId) || (ip && x.ip === ip)),
+      ) ?? null
+    );
   }
   async listDefaultPlaylistTracks(radioId: string) {
     const playlist = await this.getDefaultPlaylist(radioId);
