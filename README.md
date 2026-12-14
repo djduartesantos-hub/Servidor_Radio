@@ -11,11 +11,12 @@ ao vivo**, **pedidos musicais**, **chat estilo xat.com** e página pública com
 
 ## Estado
 
-**Fase 0 (fundação) + Fase 1 (streaming) com orquestrador** — monorepo, API
-com autenticação e quotas, painel web, página pública com player, schema
-completo da base de dados e o **orquestrador de streaming**: criar uma rádio
-no painel provisiona a pasta/playlist/script e arranca o AutoDJ (Liquidsoap)
-ligado ao Icecast, com restart automático, logs e now-playing real.
+**Fase 0 (fundação) + Fase 1 (streaming) + Fase 2 (biblioteca, playlists,
+locutores)** — monorepo, API com autenticação e quotas, painel web, página
+pública com player, **orquestrador de streaming** (criar uma rádio provisiona
+pasta/playlist/script e arranca o AutoDJ Liquidsoap ligado ao Icecast, com
+restart automático, logs e now-playing real), **biblioteca com upload**,
+**playlists/rotação com jingles** e **locutores com horários**.
 
 ## Arquitetura
 
@@ -63,11 +64,43 @@ serviço separado não muda o resto do sistema.
   `/status-json.xsl` do Icecast para ouvintes e título. Mudanças de música
   entram no histórico (`GET /public/radios/:slug/history`).
 - **Locutor ao vivo:** liga como fonte Icecast para
-  `HARBOR_PUBLIC_HOST:<porta harbor>/<slug>`, user `source`, password
-  mostrada no painel (derivada do `INTERNAL_TOKEN`, nunca guardada na BD).
+  `HARBOR_PUBLIC_HOST:<porta harbor>/<slug>` com a sua conta de locutor
+  (ver secção seguinte). Sem contas ativas, aceita a credencial legada
+  `source` + password mostrada no painel (derivada do `INTERNAL_TOKEN`,
+  nunca guardada na BD).
 - Sem Liquidsoap/Icecast instalados, a API continua a funcionar e o
   orquestrador reporta o erro com backoff — útil em desenvolvimento.
   `ORCHESTRATOR_ENABLED=false` desliga-o por completo.
+
+## Biblioteca, playlists e locutores (Fase 2)
+
+- **Upload de músicas** por rádio (arrastar e largar, múltiplo, com
+  progresso): MP3, AAC/M4A, OGG, FLAC e WAV, validados por extensão **e**
+  magic bytes; tamanho máximo `UPLOAD_MAX_FILE_MB`, quota de disco da rádio
+  aplicada no servidor antes de aceitar. Ficheiros ficam isolados em
+  `STREAM_DATA_DIR/radios/<slug>/media/` com nomes gerados (sem colisões
+  nem path traversal).
+- **Tags e capas** extraídas com [`music-metadata`](https://github.com/Borewit/music-metadata)
+  (MIT, puro JS — sem ffprobe nem binários externos): artista, título,
+  álbum, duração, bitrate e capa embebida, servida em
+  `/public/radios/:slug/covers/:trackId` para o player/now-playing.
+  Edição manual de tags e troca de capa no painel; biblioteca pesquisável
+  e ordenável; **duplicados** (mesmo hash ou artista+título) assinalados.
+  Apagar uma faixa remove ficheiro, capa e referências em playlists.
+- **Playlists e rotação:** CRUD por rádio, adicionar/remover/reordenar
+  (drag&drop ou botões), pesos por faixa, playlist predefinida (a rotação
+  do AutoDJ) e playlists de jingles. Regras: shuffle com pesos ou
+  sequencial, não repetir artista/faixa em N faixas, jingle a cada N
+  músicas. A fila é calculada pela API para a `playlist.m3u` e o
+  Liquidsoap apanha-a com `reload_mode="watch"` — sem derrubar ouvintes.
+- **Locutores:** contas por rádio (utilizador, nome no ar, password com
+  hash scrypt — nunca em claro na BD), ativar/desativar, repor password,
+  **janelas de horário** (dias/horas no fuso da rádio, incluindo
+  atravessar a meia-noite) aplicadas na autenticação do harbor: o
+  Liquidsoap chama `POST /internal/dj-auth` e fora do horário a ligação
+  é recusada, salvo se a rádio ativar "permitir fora do horário" ou o
+  locutor não tiver janelas. **Histórico de emissões** (entrada/saída/
+  duração) e dados de ligação prontos a copiar no painel.
 
 ## Como correr
 
@@ -136,7 +169,18 @@ docker-compose.yml
 | POST | `/radios/:id/stream/start·stop·restart` | Controlo do stream (dono/admin) |
 | GET | `/radios/:id/stream/logs` | Logs recentes do AutoDJ (dono/admin) |
 | POST | `/internal/metadata` | Webhook Liquidsoap → API (token interno) |
-| GET/POST | `/radios/:id/tracks` | Biblioteca da rádio |
+| GET/POST | `/radios/:id/tracks` | Biblioteca da rádio (pesquisa/ordenação/duplicados/uso) |
+| POST | `/radios/:id/tracks/upload` | Upload múltiplo de músicas (multipart, quota) |
+| PATCH/DELETE | `/radios/:id/tracks/:trackId` | Editar tags / apagar faixa |
+| POST | `/radios/:id/tracks/:trackId/cover` | Trocar capa da faixa |
+| GET | `/public/radios/:slug/covers/:trackId` | Capa pública da faixa |
+| GET/POST | `/radios/:id/playlists` | Playlists da rádio |
+| PATCH/DELETE | `/radios/:id/playlists/:playlistId` | Editar (regras/predefinida) / apagar |
+| PUT | `/radios/:id/playlists/:playlistId/tracks` | Faixas e pesos da playlist |
+| GET/POST | `/radios/:id/djs` | Locutores + histórico + dados de ligação |
+| PATCH/DELETE | `/radios/:id/djs/:djId` | Editar (ativo/horários) / apagar locutor |
+| POST | `/radios/:id/djs/:djId/reset-password` | Repor password do locutor |
+| POST | `/internal/dj-auth` | Autenticação harbor Liquidsoap → API (token interno) |
 | POST | `/public/radios/:slug/requests` | Pedido musical |
 | GET/POST | `/public/radios/:slug/chat` | Chat da rádio |
 
@@ -153,8 +197,9 @@ npm run build       # build da API e do frontend
 - **Fase 0 — Fundação** ✅ monorepo, Docker Compose, autenticação/papéis, painel
 - **Fase 1 — Streaming** ✅ orquestrador: Icecast + Liquidsoap por rádio,
   restart automático, now-playing real (validar a stack numa máquina com Docker)
-- **Fase 2 — Painel multi-rádio:** biblioteca com upload/tags/capas, playlists
-  e rotação, locutores com horários
+- **Fase 2 — Painel multi-rádio:** ✅ biblioteca com upload/tags/capas e
+  duplicados, playlists/rotação com jingles, locutores com horários e
+  histórico (validar a stack numa máquina com Docker)
 - **Fase 3 — Página pública + player:** tempo real (WebSocket), histórico, PWA
 - **Fase 4 — Chat + pedidos:** salas estilo xat.com com moderação, fila de pedidos
 - **Fase 5 — Estatísticas e polimento:** relatórios, alertas, backups, segurança

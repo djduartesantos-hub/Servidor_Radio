@@ -55,6 +55,9 @@ services:
       ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-admin-password-dev}
       ICECAST_RELAY_PASSWORD: ${ICECAST_RELAY_PASSWORD:-relay-password-dev}
       STREAM_PUBLIC_BASE_URL: ${STREAM_PUBLIC_BASE_URL:-http://localhost:8000}
+      UPLOAD_MAX_FILE_MB: ${UPLOAD_MAX_FILE_MB:-50}
+      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-50}
+      UPLOAD_MAX_COVER_MB: ${UPLOAD_MAX_COVER_MB:-5}
     volumes:
       # Configs geradas, playlists, logs e media das rádios
       - stream-data:/data

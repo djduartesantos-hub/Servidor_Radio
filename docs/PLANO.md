@@ -116,8 +116,13 @@ tudo gerido num painel único, rápido e bonito.
   now-playing real via webhook + estado do Icecast, controlo e logs no
   painel). Falta validar a stack numa máquina com Docker (Icecast/
   Liquidsoap reais a tocar e migration contra Postgres real).
-- **Fase 2 — Painel multi-rádio:** contas, limites/quotas, biblioteca com
-  upload e tags/capas, playlists e rotação, locutores ao vivo com fallback.
+- **Fase 2 — Painel multi-rádio:** ✅ biblioteca com upload (drag&drop,
+  progresso, quota de disco no servidor), tags/capas extraídas com
+  music-metadata, duplicados assinalados; playlists com pesos, regras de
+  rotação (separação de artista/faixa) e jingles refletidos na fila do
+  AutoDJ; locutores com contas próprias, janelas de horário no fuso da
+  rádio aplicadas na autenticação do harbor, histórico de emissões e
+  dados de ligação no painel. Falta validar com Docker (stack real).
 - **Fase 3 — Página pública + player Spotify:** a tocar agora em tempo
   real, histórico, grelha, PWA.
 - **Fase 4 — Chat + pedidos:** sala xat-style com moderação e pedidos
