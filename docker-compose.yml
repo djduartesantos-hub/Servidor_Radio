@@ -8,6 +8,7 @@
 # filhos no mesmo contentor (ver README > Orquestrador).
 services:
   postgres:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: servidor_radio
@@ -24,11 +25,13 @@ services:
       retries: 10
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
     ports:
       - "6379:6379"
 
   api:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: infra/docker/api.Dockerfile
@@ -111,6 +114,7 @@ services:
         condition: service_started
 
   web:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: infra/docker/web.Dockerfile
@@ -123,6 +127,7 @@ services:
   # rádios, com rotação. Arrancar com:
   #   docker compose --profile backup up -d backup
   backup:
+    restart: unless-stopped
     image: postgres:16-alpine
     profiles: ["backup"]
     environment:
@@ -134,7 +139,9 @@ services:
       BACKUP_DIR: /backups
       STREAM_DATA_DIR: /data
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
-      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      # Intervalo do serviço de backup (independente do da API:
+      # BACKUP_INTERVAL_HOURS>0 na API + este serviço duplicaria backups)
+      BACKUP_INTERVAL_HOURS: ${BACKUP_SERVICE_INTERVAL_HOURS:-24}
     volumes:
       - stream-data:/data:ro
       - backups:/backups

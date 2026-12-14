@@ -207,8 +207,9 @@ Guia passo a passo completo: [`docs/GUIA-VPS.md`](docs/GUIA-VPS.md).
 - [ ] `.env` com segredos fortes e únicos (a API recusa valores por
       omissão em `NODE_ENV=production`): `JWT_SECRET`, `INTERNAL_TOKEN`,
       `ADMIN_PASSWORD`, passwords Icecast e `POSTGRES_PASSWORD`.
-- [ ] `SEED_DEMO=false` depois de testares a rádio demo; troca a password
-      do admin e limita quem tem papel `admin`.
+- [ ] `SEED_DEMO=false` depois de testares a rádio demo (recria a API);
+      a password do admin é a do `.env` do primeiro arranque (ainda sem
+      troca no painel) — guarda-a bem e limita quem tem papel `admin`.
 - [ ] HTTPS com reverse proxy (Caddy/nginx/Traefik) à frente do painel e
       da API; `TRUST_PROXY=true` só atrás desse proxy; descomenta o HSTS
       no `infra/docker/nginx.conf`; `CORS_ORIGINS` só se houver origens
@@ -219,8 +220,10 @@ Guia passo a passo completo: [`docs/GUIA-VPS.md`](docs/GUIA-VPS.md).
       só loopback). Firewall a fechar o resto.
 - [ ] `STREAM_PUBLIC_BASE_URL` e `HARBOR_PUBLIC_HOST` com o domínio real;
       `ICECAST_HOSTNAME` idem.
-- [ ] Backups ligados (serviço `backup` ou `BACKUP_INTERVAL_HOURS`),
-      cópia fora da VPS e um restauro testado.
+- [ ] Backups ligados — um só mecanismo: serviço `backup`
+      (`BACKUP_SERVICE_INTERVAL_HOURS`) ou agendamento da API
+      (`BACKUP_INTERVAL_HOURS`), não os dois —, cópia fora da VPS e um
+      restauro testado.
 - [ ] Limites revistos: quotas por cliente (ouvintes/bitrate/disco),
       `ICECAST_MAX_CLIENTS`, rate limits e `DISK_ALERT_PERCENT`.
 - [ ] Atualizações: `npm audit` e imagens Docker em dia; monitoriza a

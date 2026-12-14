@@ -127,7 +127,13 @@ ICECAST_HOSTNAME=stream.aminharadio.pt
 STREAM_PUBLIC_BASE_URL=https://stream.aminharadio.pt
 PLATFORM_DOMAIN=aminharadio.pt
 TRUST_PROXY=true
-BACKUP_INTERVAL_HOURS=24
+ICECAST_SOURCE_PASSWORD=<gerado>
+ICECAST_ADMIN_PASSWORD=<gerado>
+ICECAST_RELAY_PASSWORD=<gerado>
+# Backups: usa UM mecanismo. No guia é o serviço `backup` do Compose,
+# por isso o agendamento interno da API fica desligado (0) para não duplicar.
+BACKUP_INTERVAL_HOURS=0
+BACKUP_SERVICE_INTERVAL_HOURS=24
 BACKUP_KEEP=7
 ```
 
@@ -237,16 +243,21 @@ Icecast). Quando a API disser que está a ouvir, abre
    vê a subscrição ativa.
 7. **Reboot:** `reboot` à VPS e confirma que tudo volta sozinho e as
    rádios ativas voltam a tocar (reconciliação do orquestrador).
-8. **Backup:** confirma uma pasta em backups após 24h (ou força um) e
-   testa o restauro num ambiente de teste antes de precisares dele.
+8. **Backup:** o serviço `backup` corre logo ao arrancar e depois de
+   24 em 24h; os backups ficam num volume Docker (não numa pasta da VPS):
+   `docker compose --profile backup exec backup ls -la /backups`.
+   Testa o restauro num ambiente de teste antes de precisares dele.
 
 Se algum passo falhar, guarda os logs (`docker compose logs api`) e o
 estado no painel — é com isso que se diagnostica.
 
 ## 10. Depois do arranque
 
-- Muda `SEED_DEMO=false`, apaga a rádio demo se não a quiseres, e troca a
-  password do admin no painel.
+- Muda `SEED_DEMO=false` no `.env`, recria a API
+  (`docker compose up -d api`) e apaga a rádio demo se não a quiseres.
+- A password do admin é a do `.env` no primeiro arranque (ainda não há
+  troca de password no painel) — guarda-a num gestor de passwords e
+  limita quem tem papel `admin`.
 - **Backups fora da VPS:** sincroniza a pasta/volume de backups para
   outro sítio (outro servidor, S3, etc.) — backup na mesma máquina não
   protege de perder a máquina.
