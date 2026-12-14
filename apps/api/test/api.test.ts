@@ -1,0 +1,234 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { hashPassword } from '../src/auth.js';
+import { loadConfig } from '../src/config.js';
+import { seed } from '../src/seed.js';
+import { MemoryStore } from '../src/store.js';
+import { generateIcecastConfig, generateLiquidsoapScript } from '../src/streaming.js';
+import type { Radio } from '@servidor-radio/shared';
+
+const config = loadConfig({ JWT_SECRET: 'test-secret', SEED_DEMO: 'true' } as NodeJS.ProcessEnv);
+const store = new MemoryStore();
+let app: Awaited<ReturnType<typeof buildApp>>;
+let adminToken: string;
+let clienteToken: string;
+
+beforeAll(async () => {
+  await seed(config, store);
+  // Cliente com plano pequeno para testar quotas.
+  await store.createUser({
+    email: 'cliente@exemplo.pt',
+    name: 'Cliente',
+    passwordHash: hashPassword('password123'),
+    role: 'cliente',
+    maxRadios: 1,
+    maxListenersPerRadio: 50,
+    maxBitrateKbps: 128,
+    maxDiskMb: 512,
+  });
+  app = await buildApp(config, store);
+  const login = async (email: string, password: string) => {
+    const res = await app.inject({ method: 'POST', url: '/auth/login', payload: { email, password } });
+    return JSON.parse(res.body).token as string;
+  };
+  adminToken = await login(config.adminEmail, config.adminPassword);
+  clienteToken = await login('cliente@exemplo.pt', 'password123');
+});
+
+describe('saúde e autenticação', () => {
+  it('health check responde ok', async () => {
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).status).toBe('ok');
+  });
+
+  it('login com password errada é recusado', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      payload: { email: config.adminEmail, password: 'errada123' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('registo cria ouvinte e /auth/me devolve o utilizador', async () => {
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/auth/register',
+      payload: { email: 'ouvinte@exemplo.pt', password: 'password123', name: 'Ouvinte' },
+    });
+    expect(reg.statusCode).toBe(201);
+    const { token, user } = JSON.parse(reg.body);
+    expect(user.role).toBe('ouvinte');
+    const me = await app.inject({
+      method: 'GET',
+      url: '/auth/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(JSON.parse(me.body).user.email).toBe('ouvinte@exemplo.pt');
+  });
+
+  it('sem token, /radios é recusado', async () => {
+    const res = await app.inject({ method: 'GET', url: '/radios' });
+    expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('rádios e quotas', () => {
+  it('admin cria rádio e ela aparece na lista', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { slug: 'radio-sol', name: 'Rádio Sol', maxListeners: 200, bitrateKbps: 192 },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(JSON.parse(res.body).radio.mount).toBe('/radio-sol');
+  });
+
+  it('slug duplicado e slug reservado são recusados', async () => {
+    const dup = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { slug: 'radio-sol', name: 'Outra' },
+    });
+    expect(dup.statusCode).toBe(409);
+    const reserved = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { slug: 'admin', name: 'Admin' },
+    });
+    expect(reserved.statusCode).toBe(400);
+  });
+
+  it('cliente não passa das quotas do plano', async () => {
+    const tooManyListeners = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${clienteToken}` },
+      payload: { slug: 'radio-cliente', name: 'Rádio Cliente', maxListeners: 500 },
+    });
+    expect(tooManyListeners.statusCode).toBe(403);
+
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${clienteToken}` },
+      payload: { slug: 'radio-cliente', name: 'Rádio Cliente', maxListeners: 50, bitrateKbps: 128, diskQuotaMb: 512 },
+    });
+    expect(ok.statusCode).toBe(201);
+
+    const second = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${clienteToken}` },
+      payload: { slug: 'radio-cliente-2', name: 'Segunda', maxListeners: 10, diskQuotaMb: 256 },
+    });
+    expect(second.statusCode).toBe(403); // maxRadios = 1
+  });
+
+  it('ouvinte não pode criar rádios', async () => {
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/auth/register',
+      payload: { email: 'outro@exemplo.pt', password: 'password123' },
+    });
+    const { token } = JSON.parse(reg.body);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/radios',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { slug: 'radio-ouvinte', name: 'Não pode' },
+    });
+    expect(res.statusCode).toBe(403);
+  });
+});
+
+describe('público: a tocar agora, pedidos e chat', () => {
+  it('now-playing da rádio demo devolve AutoDJ e streamUrl', async () => {
+    const res = await app.inject({ method: 'GET', url: '/public/radios/radio-demo/now-playing' });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.mode).toBe('autodj');
+    expect(body.streamUrl).toContain('/radio-demo');
+    expect(body.radio.name).toBe('Rádio Demo');
+  });
+
+  it('rádio inexistente devolve 404', async () => {
+    const res = await app.inject({ method: 'GET', url: '/public/radios/nao-existe/now-playing' });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('pedido musical e mensagem de chat são aceites', async () => {
+    const req = await app.inject({
+      method: 'POST',
+      url: '/public/radios/radio-demo/requests',
+      payload: { requestedBy: 'Maria', dedication: 'Para o João' },
+    });
+    expect(req.statusCode).toBe(201);
+    const chat = await app.inject({
+      method: 'POST',
+      url: '/public/radios/radio-demo/chat',
+      payload: { authorName: 'Maria', body: 'Olá a todos!' },
+    });
+    expect(chat.statusCode).toBe(201);
+    const list = await app.inject({ method: 'GET', url: '/public/radios/radio-demo/chat' });
+    expect(JSON.parse(list.body).messages).toHaveLength(1);
+  });
+});
+
+describe('geradores de streaming', () => {
+  const radio = {
+    id: '1',
+    ownerId: '2',
+    slug: 'radio-sol',
+    name: 'Rádio Sol',
+    description: 'Só hits',
+    logoUrl: null,
+    accentColor: '#1db954',
+    status: 'active',
+    maxListeners: 200,
+    bitrateKbps: 192,
+    diskQuotaMb: 1024,
+    mount: '/radio-sol',
+    isLive: false,
+    liveDjName: null,
+    currentTitle: null,
+    currentArtist: null,
+    currentCoverUrl: null,
+    listeners: 0,
+    createdAt: '',
+    updatedAt: '',
+  } satisfies Radio;
+
+  it('config Icecast inclui mount e limite de ouvintes da rádio', () => {
+    const xml = generateIcecastConfig([radio], {
+      hostname: 'radio.exemplo.pt',
+      port: 8000,
+      sourcePassword: 's',
+      adminPassword: 'a',
+      relayPassword: 'r',
+      maxClients: 1000,
+    });
+    expect(xml).toContain('<mount-name>/radio-sol</mount-name>');
+    expect(xml).toContain('<max-listeners>200</max-listeners>');
+  });
+
+  it('script Liquidsoap tem AutoDJ, harbor ao vivo e fallback', () => {
+    const script = generateLiquidsoapScript(radio, {
+      icecastHost: 'icecast',
+      icecastPort: 8000,
+      sourcePassword: 's',
+      harborPort: 8001,
+      harborPassword: 'dj-secret',
+      mediaDir: '/media/radio-sol',
+      playlistFile: '/media/radio-sol/playlist.m3u',
+    });
+    expect(script).toContain('input.harbor');
+    expect(script).toContain('fallback');
+    expect(script).toContain('mount="/radio-sol"');
+    expect(script).toContain('bitrate=192');
+  });
+});
