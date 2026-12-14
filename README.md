@@ -11,14 +11,16 @@ ao vivo**, **pedidos musicais**, **chat estilo xat.com** e página pública com
 
 ## Estado
 
-**Fases 0–5** — fundação, streaming com orquestrador (criar uma rádio
+**Fases 0–6** — fundação, streaming com orquestrador (criar uma rádio
 provisiona pasta/playlist/script e arranca o AutoDJ Liquidsoap ligado ao
 Icecast, com restart automático, logs e now-playing real), **biblioteca com
 upload**, **playlists/rotação com jingles**, **locutores com horários**,
 **tempo real por WebSocket**, **chat estilo xat.com com moderação**,
 **pedidos musicais integrados no AutoDJ**, **página pública PWA** com
 player estilo Spotify, **estatísticas com relatórios CSV**, **página de
-estado com alertas**, **segurança endurecida** e **backups com rotação**.
+estado com alertas**, **segurança endurecida**, **backups com rotação** e a **camada comercial**
+(planos, subscrições/faturas, revendedores, domínios próprios, grelha de
+programas e mensagens privadas).
 
 ## Arquitetura
 
@@ -34,7 +36,7 @@ Painel Web (React) ──HTTPS/WS──▶ API (Node + TypeScript + Fastify)
                                          (locutor ao vivo via harbor, com fallback)
 ```
 
-- **Multi-tenant desde o início:** papéis (admin, cliente, locutor, ouvinte),
+- **Multi-tenant desde o início:** papéis (admin, revendedor, cliente, locutor, ouvinte),
   isolamento e quotas por rádio (ouvintes, bitrate, disco) aplicadas no servidor.
 - **AutoDJ:** playlist em rotação com crossfade e normalização; o locutor ao
   vivo tem prioridade e o AutoDJ volta sozinho quando ele sai.
@@ -220,6 +222,85 @@ serviço separado não muda o resto do sistema.
       `ICECAST_MAX_CLIENTS`, rate limits e `DISK_ALERT_PERCENT`.
 - [ ] Atualizações: `npm audit` e imagens Docker em dia; monitoriza a
       página de estado/alertas.
+- [ ] Comercial: revê planos/preços e tetos de revendedores; define
+      `PLATFORM_DOMAIN`, `BILLING_GRACE_DAYS` e, se quiseres lembretes por
+      email, `SMTP_*`. Webhooks Stripe/MB WAY só com chaves reais
+      (`STRIPE_WEBHOOK_SECRET`/`MBWAY_WEBHOOK_SECRET`).
+- [ ] Domínios próprios: o reverse proxy tem de aceitar qualquer Host
+      verificado (`server_name _;` já o faz), emitir HTTPS por domínio
+      (Let's Encrypt/Caddy faz isto automaticamente) e encaminhar o mount
+      do stream (`/<slug>`) para o Icecast na porta 8000 — ou mantém
+      `STREAM_PUBLIC_BASE_URL` no domínio da plataforma.
+
+## Comercial, domínios, grelha e PMs (Fase 6)
+
+- **Planos** (admin ou revendedor): preço mensal/anual em **cêntimos
+  inteiros**, trial configurável e limites (rádios, ouvintes, bitrate,
+  disco, locutores, chat/pedidos, domínio próprio). Atribuir um plano
+  aplica os limites às rádios do cliente no servidor; o admin pode ativar
+  um **override manual de quotas** (registado em eventos do sistema) que
+  ganha aos limites do plano. Planos iniciais criados no seed:
+  Experimental (14 dias grátis), Base e Pro — editáveis no painel.
+- **Subscrições e faturas:** ciclo `trial → ativa → em atraso (graça) →
+  suspensa → cancelada`, com renovação automática de período, faturas por
+  período com **numeração sequencial sem buracos** (contador com lock na
+  BD), estados pendente/paga/vencida/anulada, pagamentos parciais que
+  somam e **registo de pagamento manual** pelo admin/revendedor.
+  Suspensão por falta de pagamento pára as rádios do cliente (orquestrador)
+  sem apagar dados; o pagamento reativa tudo. Lembretes de vencimento no
+  painel e por email se houver SMTP configurado (sem SMTP, só painel —
+  nunca falha por falta de email). O cliente vê plano, uso vs limites,
+  faturas e histórico em **Plano e faturas**.
+- **Revendedores:** papel próprio com carteira de clientes e **teto
+  agregado** definido pelo admin (clientes, rádios, ouvintes e disco
+  vendidos). Criam clientes e planos próprios dentro do teto, vendem
+  subscrições e veem estatísticas/faturas dos seus clientes. Isolamento
+  rigoroso: um revendedor não vê nem toca em clientes de outro.
+- **Domínios próprios:** planos que o incluam permitem registar um domínio
+  por rádio; o sistema gera um token e instruções DNS (TXT
+  `_servidor-radio.<domínio>`), verifica por consulta DNS e, depois de
+  verificado, a página/stream respondem pelo domínio
+  (`GET /public/host/now-playing` resolve pelo Host). Sem domínio, continua
+  o slug. HTTPS/Let's Encrypt é do reverse proxy (ver checklist).
+- **Grelha de programas:** programas semanais por rádio (dia, horas,
+  título, locutor ou playlist AutoDJ, cor) com vista semanal no painel,
+  deteção de conflitos (inclui atravessar a meia-noite) e "agora/a seguir"
+  na página pública. Com playlist associada, o AutoDJ usa-a nesse horário
+  (o orquestrador verifica transições a cada minuto e regenera a fila sem
+  derrubar ouvintes).
+- **Mensagens privadas:** conversa 1-1 entre utilizadores registados da
+  mesma rádio, em tempo real, com histórico, não lidas e bloqueio.
+  Convidados não iniciam nem recebem. **Privacidade:** dono/admin/
+  moderador não lê PMs por omissão — só acede a uma conversa quando um
+  participante a denuncia (⚑), e só a essa conversa.
+
+### Ligar Stripe / MB WAY depois (sem gateway escolhido)
+
+Não há gateway escolhido nem chaves, e nenhuma conta foi criada. A
+faturação é **agnóstica de gateway** e funciona já com pagamento manual.
+Os webhooks estão prontos: sem segredo configurado respondem `503`
+(desativados); com segredo, verificam a assinatura e rejeitam inválidas.
+
+- **Stripe:** cria a conta/produtos no Stripe, configura um webhook para
+  `POST /webhooks/stripe` (evento `checkout.session.completed`), define
+  `STRIPE_WEBHOOK_SECRET=whsec_…` no `.env` e, ao criar a sessão de
+  checkout, passa `metadata.invoiceId=<id da fatura>` e o montante em
+  cêntimos. Falta só a criação da sessão de checkout (botão "Pagar")
+  quando houver chaves.
+- **MB WAY (via Ifthenpay ou similar):** contrato com o gateway,
+  `MBWAY_WEBHOOK_SECRET` no `.env` e callback para `POST /webhooks/mbway`
+  com JSON `{ invoiceId, amountCents, reference }` e header
+  `x-mbway-signature` = HMAC-SHA256 hex do corpo com o segredo
+  (confirmar o formato exato com o contrato do gateway). Falta gerar a
+  referência/pedido MB WAY quando houver chaves.
+
+> ⚠️ **Nota legal (Portugal):** as faturas deste sistema são documentos
+> internos de controlo — **não substituem faturação certificada pela AT**.
+> Para vender legalmente é preciso integrar um software de faturação
+> certificado (emissão com ATCUD/QR, SAF-T) como passo futuro; os dados
+> aqui (numeração sequencial, montantes em cêntimos, períodos) foram
+> desenhados para alimentar essa integração.
+
 
 ## Como correr
 
@@ -320,6 +401,20 @@ docker-compose.yml
 | GET | `/admin/stats/export.csv` | CSV de todas as rádios (admin) |
 | GET | `/admin/health` · `/health/detailed` | Saúde detalhada + alertas (admin) |
 | GET | `/admin/events` · `/radios/:id/events` | Eventos do sistema |
+| GET/POST/PATCH/DELETE | `/plans[/:id]` | Planos (admin/revendedor) |
+| GET/POST | `/subscriptions` · POST `/subscriptions/:id/cancel` | Subscrições |
+| GET | `/invoices` · POST `/invoices/:id/pay·void` | Faturas e pagamento manual |
+| GET | `/billing/me` · `/billing/users/:id` | Plano, uso, faturas, lembretes |
+| POST | `/admin/resellers` · PATCH `/admin/users/:id` | Revendedores, tetos, override |
+| GET/POST | `/reseller/clients` · GET `/reseller/usage·stats` | Carteira do revendedor |
+| POST | `/webhooks/stripe` · `/webhooks/mbway` | Webhooks de gateway (assinatura) |
+| GET/POST/DELETE | `/radios/:id/domains[/:domainId]` · POST `…/verify` | Domínios próprios |
+| GET | `/public/host/now-playing` | Rádio pelo domínio verificado (Host) |
+| GET/POST/PATCH/DELETE | `/radios/:id/programmes[/:programmeId]` | Grelha de programas |
+| GET | `/public/radios/:slug/schedule` | Grelha pública (agora/a seguir) |
+| GET/POST | `/radios/:id/pm/conversations·unread·:userId` | Mensagens privadas |
+| POST/DELETE | `/radios/:id/pm/:userId/block` | Bloquear/desbloquear PMs |
+| POST | `/radios/:id/pm/messages/:messageId/report` · GET `/radios/:id/pm/reports` | Denúncia e moderação de PMs |
 
 ## Testes e validação
 
@@ -349,7 +444,13 @@ npm run build       # build da API e do frontend
   (headers, CORS, rate limits, bloqueio de login, rotação de sessões,
   segredos obrigatórios em produção) e backups com rotação/restauro
   documentado (validar a stack numa máquina com Docker)
-- **Fase 6 — Comercial:** planos pagos, faturação, revendedores, domínios próprios
+- **Fase 6 — Comercial:** ✅ planos com limites aplicados e override do
+  admin, subscrições/faturas com ciclo completo (trial/graça/suspensão/
+  reativação) e pagamento manual, webhooks Stripe/MB WAY prontos a ligar
+  (sem chaves), revendedores com teto agregado e isolamento, domínios
+  próprios com verificação DNS TXT, grelha de programas editável ligada
+  ao AutoDJ e mensagens privadas com denúncia/moderação (validar DNS/
+  HTTPS reais e a stack numa máquina com Docker)
 
 ## Notas
 

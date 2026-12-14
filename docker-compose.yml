@@ -80,6 +80,19 @@ services:
       BACKUP_DIR: /backups
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
       BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-0}
+      # Comercial (Fase 6): faturação, domínios, webhooks, SMTP opcional
+      BILLING_GRACE_DAYS: ${BILLING_GRACE_DAYS:-7}
+      BILLING_INVOICE_LEAD_DAYS: ${BILLING_INVOICE_LEAD_DAYS:-3}
+      BILLING_TICK_MINUTES: ${BILLING_TICK_MINUTES:-60}
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:-localhost}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      MBWAY_WEBHOOK_SECRET: ${MBWAY_WEBHOOK_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
     volumes:
       # Configs geradas, playlists, logs e media das rádios
       - stream-data:/data

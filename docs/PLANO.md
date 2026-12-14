@@ -146,8 +146,19 @@ tudo gerido num painel único, rápido e bonito.
   (estatísticas/estado, cartões 24h no dashboard, 404, foco visível,
   skeletons, favicon/título por rádio). Falta validar com Docker/Postgres
   real e subir na VPS.
-- **Fase 6 — Comercial (se quiseres vender):** planos pagos, faturação,
-  revendedores, domínios próprios, apps móveis.
+- **Fase 6 — Comercial:** ✅ planos (preço em cêntimos, trial, limites
+  aplicados no servidor, override manual do admin registado), subscrições
+  com ciclo trial → ativa → atraso/graça → suspensa (rádios param) →
+  pagamento reativa, faturas numeradas sem buracos e pagamento manual;
+  faturação agnóstica de gateway com webhooks Stripe/MB WAY prontos a
+  ligar quando houver chaves (sem segredo = desativados); revendedores
+  com carteira de clientes, teto agregado e isolamento testado; domínios
+  próprios com verificação DNS TXT e resolução por Host; grelha de
+  programas semanal editável (conflitos detetados, playlist programada no
+  AutoDJ, agora/a seguir na página pública); mensagens privadas 1-1 em
+  tempo real com bloqueio, não lidas e moderação só após denúncia.
+  Por ligar/validar: gateway real (Stripe/MB WAY), faturação certificada
+  AT, DNS/HTTPS reais, Docker/Postgres real e apps móveis.
 
 ## Decisões em aberto
 
