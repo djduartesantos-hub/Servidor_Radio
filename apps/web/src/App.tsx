@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import type { NowPlaying, Radio, RadioStreamStatus, User } from '@servidor-radio/shared';
-import { api, resolveCoverUrl } from './api';
+import type {
+  ChatMessage,
+  ChatRole,
+  PublicTrack,
+  Radio,
+  RadioStreamStatus,
+  SongRequest,
+  User,
+} from '@servidor-radio/shared';
+import { API_BASE, api, resolveCoverUrl } from './api';
+import { useRadioRealtime } from './realtime';
 import Library from './panel/Library';
 import Playlists from './panel/Playlists';
 import Djs from './panel/Djs';
+import Community from './panel/Community';
 
 function useRoute() {
   const [path, setPath] = useState(window.location.pathname);
@@ -28,7 +38,7 @@ export default function App() {
 
 /* ---------------- Painel ---------------- */
 
-type PanelView = 'dashboard' | 'biblioteca' | 'playlists' | 'locutores';
+type PanelView = 'dashboard' | 'biblioteca' | 'playlists' | 'locutores' | 'pedidos' | 'chat';
 
 function Panel({ navigate }: { navigate: (to: string) => void }) {
   const [user, setUser] = useState<User | null>(null);
@@ -77,6 +87,8 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
               ['biblioteca', '♫ Biblioteca'],
               ['playlists', '☰ Playlists'],
               ['locutores', '🎙 Locutores'],
+              ['pedidos', '✉ Pedidos'],
+              ['chat', '💬 Chat'],
             ] as [PanelView, string][]
           ).map(([key, label]) => (
             <a
@@ -91,8 +103,6 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
               {label}
             </a>
           ))}
-          <a className="soon" href="#" onClick={(e) => e.preventDefault()}>✉ Pedidos <em>em breve</em></a>
-          <a className="soon" href="#" onClick={(e) => e.preventDefault()}>💬 Chat <em>em breve</em></a>
           <a className="soon" href="#" onClick={(e) => e.preventDefault()}>📊 Estatísticas <em>em breve</em></a>
         </nav>
         <div className="sidebar-user">
@@ -149,6 +159,9 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
         {view === 'playlists' && selectedRadio && <Playlists radio={selectedRadio} />}
         {view === 'locutores' && selectedRadio && (
           <Djs radio={selectedRadio} onRadioChanged={load} />
+        )}
+        {(view === 'pedidos' || view === 'chat') && selectedRadio && (
+          <Community radio={selectedRadio} tab={view} />
         )}
 
         {view === 'dashboard' && (
@@ -376,19 +389,77 @@ function CreateRadio({
 
 /* ---------------- Página pública da rádio ---------------- */
 
+const ROLE_COLORS: Record<ChatRole, string> = {
+  admin: '#ff4757',
+  dono: '#f5c518',
+  moderador: '#c0c0c0',
+  locutor: '#38bdf8',
+  ouvinte: '#1db954',
+  convidado: '#a7a7a7',
+};
+
+const ROLE_LABEL: Record<ChatRole, string> = {
+  admin: 'admin',
+  dono: 'dono',
+  moderador: 'moderador',
+  locutor: 'locutor',
+  ouvinte: 'ouvinte',
+  convidado: 'convidado',
+};
+
+const EMOJIS = ['😀', '😂', '😍', '🔥', '🎵', '🎧', '❤️', '👏', '🙌', '😎', '🥳', '💃', '🕺', '⭐', '👍', '🙏'];
+
+const REQUEST_STATUS_LABEL: Record<SongRequest['status'], string> = {
+  pending: '⏳ pendente',
+  queued: '🎵 na fila',
+  playing: '▶️ a tocar',
+  played: '✅ tocado',
+  rejected: '🚫 recusado',
+  expired: '⌛ expirado',
+};
+
 function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) => void }) {
-  const [now, setNow] = useState<NowPlaying | null>(null);
-  const [error, setError] = useState('');
+  const [name, setName] = useState(() => localStorage.getItem('sr-name') ?? '');
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(0.8);
+  const [team, setTeam] = useState<
+    { displayName: string; schedules: { dayOfWeek: number; startTime: string; endTime: string }[] }[]
+  >([]);
+  const [history, setHistory] = useState<
+    { id: string; title: string; artist: string; coverUrl: string | null; playedAt: string }[]
+  >([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const realtime = useRadioRealtime(slug, name);
+  const now = realtime.nowPlaying;
+
+  // PWA: manifest por rádio + service worker (shell offline, sem stream).
+  useEffect(() => {
+    const link = document.createElement('link');
+    link.rel = 'manifest';
+    link.href = `${API_BASE}/public/radios/${slug}/manifest.webmanifest`;
+    document.head.appendChild(link);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    }
+    return () => {
+      link.remove();
+    };
+  }, [slug]);
 
   useEffect(() => {
-    const load = () =>
-      api.nowPlaying(slug).then(setNow).catch((e) => setError(e instanceof Error ? e.message : 'Erro'));
-    void load();
-    const timer = setInterval(load, 10000);
-    return () => clearInterval(timer);
+    if (!now) return;
+    document.title = `${now.title ?? now.radio.name} · ${now.radio.name}`;
+    const theme = document.querySelector('meta[name="theme-color"]');
+    if (theme) theme.setAttribute('content', now.radio.accentColor);
+  }, [now]);
+
+  // Histórico: atualiza quando a música muda.
+  useEffect(() => {
+    api.history(slug).then((r) => setHistory(r.history)).catch(() => undefined);
+  }, [slug, now?.title, now?.artist]);
+
+  useEffect(() => {
+    api.team(slug).then((r) => setTeam(r.team)).catch(() => undefined);
   }, [slug]);
 
   const toggle = () => {
@@ -402,22 +473,41 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
     } else {
       audio.src = now.streamUrl;
       audio.volume = volume;
-      void audio.play().then(() => setPlaying(true)).catch(() => setError('Stream indisponível de momento'));
+      void audio.play().then(() => setPlaying(true)).catch(() => undefined);
     }
   };
 
-  if (error && !now) {
+  // Media Session: capa/artista/título no ecrã de bloqueio do telemóvel.
+  useEffect(() => {
+    if (!now || !('mediaSession' in navigator)) return;
+    const artwork = resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: now.title ?? now.radio.name,
+      artist: now.artist ?? (now.isLive ? (now.djName ?? 'Ao vivo') : 'AutoDJ'),
+      album: now.radio.name,
+      artwork: artwork ? [{ src: artwork, sizes: '512x512' }] : [],
+    });
+    navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+    navigator.mediaSession.setActionHandler('play', () => {
+      if (!playing) toggle();
+    });
+    navigator.mediaSession.setActionHandler('pause', () => {
+      if (playing) toggle();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now, playing]);
+
+  if (!now) {
     return (
       <div className="center-screen">
         <div className="login-card">
-          <h1>Rádio não encontrada</h1>
-          <p className="muted">{error}</p>
+          <h1>{realtime.error ? 'Rádio não encontrada' : 'A sintonizar…'}</h1>
+          {realtime.error && <p className="muted">{realtime.error}</p>}
           <button className="primary" onClick={() => navigate('/')}>← Voltar ao painel</button>
         </div>
       </div>
     );
   }
-  if (!now) return <div className="center-screen">A sintonizar…</div>;
 
   return (
     <div className="public" style={{ ['--accent' as string]: now.radio.accentColor }}>
@@ -425,14 +515,23 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
       <div className="public-grid">
         <section className="player-card">
           <div className="cover">
-            {resolveCoverUrl(now.coverUrl) ? <img src={resolveCoverUrl(now.coverUrl)!} alt="Capa" /> : <span className="cover-fallback">🎵</span>}
+            {resolveCoverUrl(now.coverUrl) ? (
+              <img src={resolveCoverUrl(now.coverUrl)!} alt="Capa" />
+            ) : now.radio.logoUrl ? (
+              <img src={now.radio.logoUrl} alt={now.radio.name} />
+            ) : (
+              <span className="cover-fallback">🎵</span>
+            )}
           </div>
           <span className={now.isLive ? 'badge live' : 'badge autodj'}>
             {now.isLive ? `● AO VIVO${now.djName ? ` · ${now.djName}` : ''}` : 'AutoDJ'}
           </span>
           <h1>{now.title ?? 'A tocar agora'}</h1>
           <p className="artist">{now.artist ?? now.radio.name}</p>
-          <p className="muted">{now.radio.name} · 🎧 {now.listeners} ouvintes · {now.bitrateKbps} kbps</p>
+          <p className="muted">
+            {now.radio.name} · 🎧 {now.listeners} ouvintes · {now.bitrateKbps} kbps
+            {' '}· {realtime.connected ? '🟢 tempo real' : '🟡 a reconectar…'}
+          </p>
           <div className="player-controls">
             <button className="play" onClick={toggle} aria-label={playing ? 'Parar' : 'Ouvir'}>
               {playing ? '⏸' : '▶'}
@@ -450,78 +549,337 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
               aria-label="Volume"
             />
           </div>
-          {error && <p className="error">{error}</p>}
           <audio ref={audioRef} preload="none" />
+          {team.length > 0 && (
+            <div className="history">
+              <h2>🎙️ Equipa e grelha</h2>
+              <ul>
+                {team.map((dj) => (
+                  <li key={dj.displayName}>
+                    <span className="history-fallback">🎙️</span>
+                    <span>
+                      <strong>{dj.displayName}</strong>
+                      <span className="muted">
+                        {dj.schedules.length
+                          ? ` · ${dj.schedules
+                              .map(
+                                (w) =>
+                                  `${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][w.dayOfWeek]} ${w.startTime}–${w.endTime}`,
+                              )
+                              .join(' · ')}`
+                          : ' · horário flexível'}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {history.length > 0 && (
+            <div className="history">
+              <h2>Últimas músicas</h2>
+              <ul>
+                {history.slice(0, 8).map((entry) => (
+                  <li key={entry.id}>
+                    {resolveCoverUrl(entry.coverUrl) ? (
+                      <img src={resolveCoverUrl(entry.coverUrl)!} alt="" />
+                    ) : (
+                      <span className="history-fallback">🎵</span>
+                    )}
+                    <span>
+                      <strong>{entry.title}</strong>
+                      <span className="muted"> · {entry.artist}</span>
+                    </span>
+                    <span className="muted small">
+                      {new Date(entry.playedAt).toLocaleTimeString('pt-PT', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
 
         <aside className="side-stack">
-          <ChatBox slug={slug} />
-          <RequestBox slug={slug} />
+          <ChatBox
+            slug={slug}
+            name={name}
+            setName={(value) => {
+              setName(value);
+              localStorage.setItem('sr-name', value);
+            }}
+            realtime={realtime}
+            chatEnabled={now.chatEnabled}
+          />
+          <RequestBox
+            slug={slug}
+            name={name}
+            realtime={realtime}
+            requestsEnabled={now.requestsEnabled}
+            requireAuth={now.requestsRequireAuth}
+          />
         </aside>
       </div>
     </div>
   );
 }
 
-function ChatBox({ slug }: { slug: string }) {
-  const [messages, setMessages] = useState<{ id: string; authorName: string; body: string }[]>([]);
-  const [name, setName] = useState('');
+function ChatMessageLine({ message, myName }: { message: ChatMessage; myName: string }) {
+  const mentioned =
+    myName &&
+    message.mentions.some((m) => m.toLowerCase() === myName.split(' ')[0].toLowerCase());
+  const parts = message.body.split(/(@[\p{L}\p{N}_.-]+)/gu);
+  return (
+    <p className={`chat-line${message.isSystem ? ' system' : ''}${mentioned ? ' mentioned' : ''}`}>
+      <span className="avatar" style={{ background: message.avatarColor }}>
+        {message.authorName.slice(0, 2).toUpperCase()}
+      </span>
+      <span>
+        <strong style={{ color: ROLE_COLORS[message.authorRole] }}>{message.authorName}</strong>{' '}
+        <span className="muted small">({ROLE_LABEL[message.authorRole]})</span>{' '}
+        {parts.map((part, i) =>
+          part.startsWith('@') ? (
+            <mark key={i} className="mention">{part}</mark>
+          ) : (
+            <span key={i}>{part}</span>
+          ),
+        )}
+      </span>
+    </p>
+  );
+}
+
+function ChatBox({
+  name,
+  setName,
+  realtime,
+  chatEnabled,
+}: {
+  slug: string;
+  name: string;
+  setName: (value: string) => void;
+  realtime: ReturnType<typeof useRadioRealtime>;
+  chatEnabled: boolean;
+}) {
   const [body, setBody] = useState('');
-  const load = () => api.chat(slug).then((r) => setMessages(r.messages)).catch(() => undefined);
+  const [showEmojis, setShowEmojis] = useState(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const registered = realtime.you && realtime.you.role !== 'convidado';
+
   useEffect(() => {
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug]);
-  const send = async (e: React.FormEvent) => {
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [realtime.messages.length]);
+
+  const send = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !body.trim()) return;
-    await api.sendChat(slug, name.trim(), body.trim()).catch(() => undefined);
+    if (!body.trim()) return;
+    if (!registered && !name.trim()) return;
+    realtime.sendChat(body.trim());
     setBody('');
-    void load();
+    setShowEmojis(false);
   };
+
   return (
     <section className="panel-card chat">
       <h2>💬 Chat da rádio</h2>
-      <div className="chat-messages">
-        {messages.length === 0 && <p className="muted">Sê o primeiro a falar!</p>}
-        {messages.map((m) => (
-          <p key={m.id}><strong>{m.authorName}:</strong> {m.body}</p>
-        ))}
-      </div>
-      <form onSubmit={send} className="chat-form">
-        <input placeholder="O teu nome" value={name} onChange={(e) => setName(e.target.value)} />
-        <input placeholder="Mensagem…" value={body} onChange={(e) => setBody(e.target.value)} />
-        <button className="primary" type="submit">Enviar</button>
-      </form>
-      <p className="muted small">Versão base — salas, cargos e moderação estilo xat.com chegam na Fase 4.</p>
+      {!chatEnabled ? (
+        <p className="muted">O chat está desligado nesta rádio.</p>
+      ) : (
+        <>
+          <div className="presence">
+            <span className="muted small">Na sala ({realtime.presence.length}):</span>{' '}
+            {realtime.presence.map((person) => (
+              <span key={`${person.userId ?? person.name}`} className="presence-chip">
+                <span className="avatar small-avatar" style={{ background: person.avatarColor }}>
+                  {person.name.slice(0, 2).toUpperCase()}
+                </span>
+                <span style={{ color: ROLE_COLORS[person.role] }}>{person.name}</span>
+              </span>
+            ))}
+          </div>
+          <div className="chat-messages" ref={listRef}>
+            {realtime.messages.length === 0 && <p className="muted">Sê o primeiro a falar!</p>}
+            {realtime.messages.map((message) => (
+              <ChatMessageLine
+                key={message.id}
+                message={message}
+                myName={realtime.you?.name ?? name}
+              />
+            ))}
+          </div>
+          {realtime.error && <p className="error small">{realtime.error}</p>}
+          {showEmojis && (
+            <div className="emoji-picker">
+              {EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => setBody((prev) => `${prev}${emoji}`)}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+          <form onSubmit={send} className="chat-form">
+            {registered ? (
+              <span className="chat-as muted small">como {realtime.you?.name}</span>
+            ) : (
+              <input
+                placeholder="O teu nome"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+              />
+            )}
+            <input
+              placeholder="Mensagem… (@nome para mencionar)"
+              value={body}
+              maxLength={500}
+              onChange={(e) => setBody(e.target.value)}
+            />
+            <button type="button" onClick={() => setShowEmojis((v) => !v)} aria-label="Emojis">
+              😀
+            </button>
+            <button className="primary" type="submit">Enviar</button>
+          </form>
+        </>
+      )}
     </section>
   );
 }
 
-function RequestBox({ slug }: { slug: string }) {
-  const [name, setName] = useState('');
+function RequestBox({
+  slug,
+  name,
+  realtime,
+  requestsEnabled,
+  requireAuth,
+}: {
+  slug: string;
+  name: string;
+  realtime: ReturnType<typeof useRadioRealtime>;
+  requestsEnabled: boolean;
+  requireAuth: boolean;
+}) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<PublicTrack[]>([]);
+  const [selected, setSelected] = useState<PublicTrack | null>(null);
   const [dedication, setDedication] = useState('');
-  const [done, setDone] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const hasToken = Boolean(localStorage.getItem('sr-token'));
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      api.publicLibrary(slug, query).then((r) => setResults(r.tracks)).catch(() => undefined);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [slug, query]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await api.requestSong(slug, name, dedication).catch(() => undefined);
-    setDone(true);
+    setError('');
+    setNotice('');
+    if (!selected) {
+      setError('Escolhe uma música da biblioteca.');
+      return;
+    }
+    try {
+      const { request } = await api.requestSong(slug, {
+        trackId: selected.id,
+        requestedBy: name.trim() || 'Ouvinte',
+        dedication: dedication.trim() || null,
+      });
+      setNotice(
+        request.status === 'queued'
+          ? 'Pedido na fila! Toca a seguir à música atual. 🎵'
+          : 'Pedido registado! O locutor decide no painel. 🎧',
+      );
+      setSelected(null);
+      setDedication('');
+      realtime.refreshRequests();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao pedir');
+    }
   };
+
+  const active = realtime.requests.filter((r) =>
+    ['pending', 'queued', 'playing'].includes(r.status),
+  );
+
   return (
     <section className="panel-card">
       <h2>🎵 Pedir música</h2>
-      {done ? (
-        <p>Pedido registado! O AutoDJ/locutor trata do resto. 🎧</p>
+      {!requestsEnabled ? (
+        <p className="muted">Os pedidos estão desligados nesta rádio.</p>
       ) : (
         <form onSubmit={submit} className="stack-form">
-          <input placeholder="O teu nome" value={name} onChange={(e) => setName(e.target.value)} required />
-          <input placeholder="Dedicatória (opcional)" value={dedication} onChange={(e) => setDedication(e.target.value)} />
-          <button className="primary" type="submit">Enviar pedido</button>
+          <input
+            placeholder="Pesquisa na biblioteca (artista ou título)…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <ul className="library-results">
+            {results.slice(0, 8).map((track) => (
+              <li key={track.id}>
+                <button
+                  type="button"
+                  className={selected?.id === track.id ? 'selected' : ''}
+                  onClick={() => setSelected(track)}
+                >
+                  {resolveCoverUrl(track.coverUrl) ? (
+                    <img src={resolveCoverUrl(track.coverUrl)!} alt="" />
+                  ) : (
+                    <span className="history-fallback">🎵</span>
+                  )}
+                  <span>
+                    <strong>{track.title}</strong>
+                    <span className="muted"> · {track.artist}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+            {results.length === 0 && <li className="muted small">Sem músicas na biblioteca ainda.</li>}
+          </ul>
+          <input
+            placeholder="Dedicatória (opcional)"
+            value={dedication}
+            maxLength={200}
+            onChange={(e) => setDedication(e.target.value)}
+          />
+          {requireAuth && !hasToken && (
+            <p className="muted small">Esta rádio exige conta registada para pedir músicas.</p>
+          )}
+          {error && <p className="error small">{error}</p>}
+          {notice && <p className="notice small">{notice}</p>}
+          <button className="primary" type="submit" disabled={!selected}>
+            {selected ? `Pedir “${selected.title}”` : 'Escolhe uma música'}
+          </button>
         </form>
       )}
-      <p className="muted small">Pesquisa na biblioteca e fila em tempo real chegam na Fase 4.</p>
+      {active.length > 0 && (
+        <div className="request-queue">
+          <h3>Fila de pedidos</h3>
+          <ul>
+            {active.map((request) => (
+              <li key={request.id}>
+                <span>
+                  <strong>{request.trackTitle ?? 'Pedido'}</strong>
+                  <span className="muted">
+                    {' '}· {request.trackArtist} · pedido por {request.requestedBy}
+                  </span>
+                </span>
+                <span className="badge autodj">{REQUEST_STATUS_LABEL[request.status]}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }

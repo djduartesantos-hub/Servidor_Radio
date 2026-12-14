@@ -1,10 +1,17 @@
 import type {
+  ChatMessage,
+  ChatModerator,
+  ChatPresenceEntry,
+  ChatSanction,
   DjSession,
   LibraryTrack,
   LibraryUsage,
   NowPlaying,
   PlaylistWithTracks,
+  PublicTrack,
   Radio,
+  RadioSettings,
+  SongRequest,
   RadioDj,
   RadioStreamStatus,
   RotationRules,
@@ -19,6 +26,24 @@ export function resolveCoverUrl(coverUrl: string | null | undefined): string | n
   if (!coverUrl) return null;
   if (coverUrl.startsWith('/public/')) return `${BASE}${coverUrl}`;
   return coverUrl;
+}
+
+export const API_BASE = BASE;
+
+/** URL do WebSocket de tempo real (mesma origem via /api, ou VITE_API_URL). */
+export function wsUrl(slug: string, name: string, token: string | null): string {
+  const params = new URLSearchParams({ slug });
+  if (name.trim()) params.set('name', name.trim());
+  if (token) params.set('token', token);
+  if (BASE.startsWith('http')) {
+    const url = new URL(BASE);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.pathname = '/ws';
+    url.search = params.toString();
+    return url.toString();
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}${BASE}/ws?${params.toString()}`;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -71,18 +96,85 @@ export const api = {
   streamLogs: (id: string) => request<{ logs: string[] }>(`/radios/${id}/stream/logs?limit=50`),
   nowPlaying: (slug: string) => request<NowPlaying>(`/public/radios/${slug}/now-playing`),
   chat: (slug: string) =>
-    request<{ messages: { id: string; authorName: string; body: string; createdAt: string }[] }>(
+    request<{ messages: ChatMessage[]; presence: ChatPresenceEntry[] }>(
       `/public/radios/${slug}/chat`,
     ),
   sendChat: (slug: string, authorName: string, body: string) =>
-    request(`/public/radios/${slug}/chat`, {
+    request<{ message: ChatMessage }>(`/public/radios/${slug}/chat`, {
       method: 'POST',
       body: JSON.stringify({ authorName, body }),
     }),
-  requestSong: (slug: string, requestedBy: string, dedication: string) =>
-    request(`/public/radios/${slug}/requests`, {
+  publicLibrary: (slug: string, q = '') =>
+    request<{ tracks: PublicTrack[] }>(
+      `/public/radios/${slug}/library?q=${encodeURIComponent(q)}`,
+    ),
+  publicRequests: (slug: string) =>
+    request<{ requests: SongRequest[] }>(`/public/radios/${slug}/requests`),
+  requestSong: (
+    slug: string,
+    input: { trackId: string | null; requestedBy: string; dedication: string | null },
+  ) =>
+    request<{ request: SongRequest }>(`/public/radios/${slug}/requests`, {
       method: 'POST',
-      body: JSON.stringify({ requestedBy, dedication: dedication || null }),
+      body: JSON.stringify(input),
+    }),
+  team: (slug: string) =>
+    request<{
+      team: {
+        displayName: string;
+        schedules: { dayOfWeek: number; startTime: string; endTime: string }[];
+      }[];
+      timezone: string;
+    }>(`/public/radios/${slug}/team`),
+  history: (slug: string) =>
+    request<{
+      history: {
+        id: string;
+        title: string;
+        artist: string;
+        coverUrl: string | null;
+        wasLive: boolean;
+        djName: string | null;
+        playedAt: string;
+      }[];
+    }>(`/public/radios/${slug}/history`),
+
+  /* Painel: pedidos, moderação e definições (Fase 3/4) */
+  panelRequests: (radioId: string) =>
+    request<{ requests: SongRequest[] }>(`/radios/${radioId}/requests`),
+  requestAction: (radioId: string, requestId: string, action: 'accept' | 'reject') =>
+    request<{ request: SongRequest }>(`/radios/${radioId}/requests/${requestId}/${action}`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  panelChat: (radioId: string) =>
+    request<{
+      messages: ChatMessage[];
+      presence: ChatPresenceEntry[];
+      moderators: ChatModerator[];
+      sanctions: ChatSanction[];
+      settings: RadioSettings;
+    }>(`/radios/${radioId}/chat`),
+  deleteChatMessage: (radioId: string, messageId: string) =>
+    request(`/radios/${radioId}/chat/messages/${messageId}`, { method: 'DELETE' }),
+  createSanction: (radioId: string, input: Record<string, unknown>) =>
+    request<{ sanction: ChatSanction }>(`/radios/${radioId}/chat/sanctions`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  deleteSanction: (radioId: string, sanctionId: string) =>
+    request(`/radios/${radioId}/chat/sanctions/${sanctionId}`, { method: 'DELETE' }),
+  addModerator: (radioId: string, email: string) =>
+    request<{ moderator: ChatModerator }>(`/radios/${radioId}/chat/moderators`, {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  removeModerator: (radioId: string, userId: string) =>
+    request(`/radios/${radioId}/chat/moderators/${userId}`, { method: 'DELETE' }),
+  updateSettings: (radioId: string, settings: Partial<RadioSettings>) =>
+    request<{ radio: Radio; settings: RadioSettings }>(`/radios/${radioId}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
     }),
 
   /* Biblioteca */
