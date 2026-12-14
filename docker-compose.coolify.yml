@@ -1,0 +1,188 @@
+# Servidor_Radio — stack completa para Coolify (cria tudo no arranque).
+#
+# Como usar: ver docs/COOLIFY.md. Resumo:
+#   1) No Coolify: + New > Private Repository (GitHub) > este repositório,
+#      branch main, Build Pack "Docker Compose",
+#      Docker Compose Location: /docker-compose.coolify.yml
+#   2) Define só 4 variáveis: ADMIN_EMAIL, ADMIN_PASSWORD,
+#      HARBOR_PUBLIC_HOST (host público dos locutores, ex. live.exemplo.pt)
+#      e PLATFORM_DOMAIN (domínio base, ex. exemplo.pt).
+#      Todos os outros segredos são gerados e guardados pelo Coolify
+#      (variáveis mágicas SERVICE_PASSWORD_*).
+#   3) Em Domains: domínio do painel -> serviço web (porta 80) e domínio
+#      do stream -> serviço api (porta 8000). O Coolify trata do HTTPS.
+#   4) Deploy. Migrations, seed (admin + planos + rádio demo), Icecast,
+#      AutoDJ, backups agendados e restart após reboot ficam automáticos.
+#
+# Portas publicadas no host: só 8001-8020 (harbor dos locutores ao vivo,
+# uma por rádio). Postgres, Redis e API ficam internos; painel e stream
+# entram pelo proxy HTTPS do Coolify.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: servidor_radio
+      POSTGRES_USER: radio
+      # Gerada pelo Coolify e reutilizada na API e no backup.
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U radio -d servidor_radio"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      # Domínio público do stream (Icecast na porta interna 8000).
+      # O Coolify gera/atribui o domínio e o HTTPS; edita-o em Domains.
+      SERVICE_URL_API_8000: /
+      NODE_ENV: production
+      API_PORT: 3333
+      DATABASE_URL: postgres://radio:${SERVICE_PASSWORD_64_POSTGRES}@postgres:5432/servidor_radio
+      REDIS_URL: redis://redis:6379
+      # Segredos gerados e guardados pelo Coolify (nunca no repositório).
+      JWT_SECRET: ${SERVICE_PASSWORD_64_JWT}
+      INTERNAL_TOKEN: ${SERVICE_PASSWORD_64_INTERNAL}
+      # As únicas variáveis que tens de definir no Coolify:
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?}
+      HARBOR_PUBLIC_HOST: ${HARBOR_PUBLIC_HOST:?}
+      # Rádio demo no primeiro arranque; muda para false depois de testar.
+      SEED_DEMO: ${SEED_DEMO:-true}
+      # Orquestrador de streaming (Liquidsoap por rádio + Icecast)
+      ORCHESTRATOR_ENABLED: "true"
+      STREAM_DATA_DIR: /data
+      HARBOR_BASE_PORT: 8001
+      ICECAST_HOST: 127.0.0.1
+      ICECAST_PORT: 8000
+      ICECAST_HOSTNAME: ${SERVICE_FQDN_API_8000}
+      ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-1000}
+      ICECAST_SOURCE_PASSWORD: ${SERVICE_PASSWORD_ICECASTSOURCE}
+      ICECAST_ADMIN_PASSWORD: ${SERVICE_PASSWORD_ICECASTADMIN}
+      ICECAST_RELAY_PASSWORD: ${SERVICE_PASSWORD_ICECASTRELAY}
+      # URL pública do stream = domínio HTTPS atribuído ao serviço api:8000
+      STREAM_PUBLIC_BASE_URL: ${SERVICE_URL_API_8000}
+      UPLOAD_MAX_FILE_MB: ${UPLOAD_MAX_FILE_MB:-50}
+      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-50}
+      UPLOAD_MAX_COVER_MB: ${UPLOAD_MAX_COVER_MB:-5}
+      # Tempo real / chat / pedidos (telnet de pedidos é só loopback)
+      WS_HEARTBEAT_MS: ${WS_HEARTBEAT_MS:-30000}
+      WS_MAX_CONNECTIONS_PER_IP: ${WS_MAX_CONNECTIONS_PER_IP:-20}
+      CHAT_MESSAGES_PER_MINUTE: ${CHAT_MESSAGES_PER_MINUTE:-20}
+      REQUEST_TELNET_BASE_PORT: 18001
+      # Estatísticas, segurança e backups
+      STATS_SAMPLE_INTERVAL_SECONDS: ${STATS_SAMPLE_INTERVAL_SECONDS:-60}
+      STATS_SAMPLE_RETENTION_DAYS: ${STATS_SAMPLE_RETENTION_DAYS:-90}
+      DISK_ALERT_PERCENT: ${DISK_ALERT_PERCENT:-85}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # Atrás do proxy do Coolify (Traefik) + nginx do serviço web.
+      TRUST_PROXY: "true"
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
+      REGISTER_RATE_LIMIT_PER_HOUR: ${REGISTER_RATE_LIMIT_PER_HOUR:-10}
+      UPLOAD_RATE_LIMIT_PER_HOUR: ${UPLOAD_RATE_LIMIT_PER_HOUR:-60}
+      REQUEST_RATE_LIMIT_PER_MINUTE: ${REQUEST_RATE_LIMIT_PER_MINUTE:-30}
+      CHAT_RATE_LIMIT_PER_MINUTE: ${CHAT_RATE_LIMIT_PER_MINUTE:-60}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
+      BACKUP_DIR: /backups
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      # Backups são do serviço backup abaixo; o agendamento interno fica off.
+      BACKUP_INTERVAL_HOURS: "0"
+      # Comercial: faturação, domínios, webhooks, SMTP opcional
+      BILLING_GRACE_DAYS: ${BILLING_GRACE_DAYS:-7}
+      BILLING_INVOICE_LEAD_DAYS: ${BILLING_INVOICE_LEAD_DAYS:-3}
+      BILLING_TICK_MINUTES: ${BILLING_TICK_MINUTES:-60}
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      MBWAY_WEBHOOK_SECRET: ${MBWAY_WEBHOOK_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+    volumes:
+      # Configs geradas, playlists, logs e media das rádios
+      - stream-data:/data
+      # Backups criados pelo serviço backup
+      - backups:/backups
+    ports:
+      # Harbor dos locutores ao vivo (uma porta por rádio).
+      # Abre estas portas na firewall da VPS/fornecedor.
+      - "8001-8020:8001-8020"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3333/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+    restart: unless-stopped
+    environment:
+      # Domínio público do painel e das páginas das rádios (porta 80).
+      SERVICE_URL_WEB: /
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Backup agendado sempre ligado: pg_dump (mesma versão do Postgres) +
+  # pastas das rádios, com rotação, para o volume backups.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    exclude_from_hc: true
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: servidor_radio
+      PGUSER: radio
+      PGPASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
+      BACKUP_DIR: /backups
+      STREAM_DATA_DIR: /data
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_SERVICE_INTERVAL_HOURS:-24}
+    volumes:
+      - stream-data:/data:ro
+      - backups:/backups
+      - ./infra/backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  stream-data:
+  backups:

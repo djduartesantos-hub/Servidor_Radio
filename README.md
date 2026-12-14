@@ -8,7 +8,8 @@ ao vivo**, **pedidos musicais**, **chat estilo xat.com** e página pública com
 **player estilo Spotify** (capa, artista e título mesmo com locutor ao vivo).
 
 > Plano completo do produto: [`docs/PLANO.md`](docs/PLANO.md) ·
-> Subir numa VPS: [`docs/GUIA-VPS.md`](docs/GUIA-VPS.md)
+> Subir numa VPS: [`docs/GUIA-VPS.md`](docs/GUIA-VPS.md) ·
+> Com Coolify (tudo no arranque): [`docs/COOLIFY.md`](docs/COOLIFY.md)
 
 ## Estado
 
@@ -358,6 +359,8 @@ infra/
   docker/         Dockerfiles e nginx
 docs/PLANO.md     plano do produto e roadmap
 docs/GUIA-VPS.md  guia passo a passo para subir numa VPS
+docs/COOLIFY.md   deploy completo num clique no Coolify
+docker-compose.coolify.yml  stack pronta para o Coolify
 docker-compose.yml
 ```
 
