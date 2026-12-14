@@ -580,7 +580,7 @@ describe('pedidos musicais integrados no AutoDJ', () => {
     const dir = join(dataDir, 'radios', radio.slug);
     const script = await readFile(join(dir, 'autodj.liq'), 'utf8');
     expect(script).toContain('request.queue(id="pedidos")');
-    expect(script).toContain('settings.server.telnet.bind_addr := "127.0.0.1"');
+    expect(script).toContain('settings.server.telnet.bind_addr.set("127.0.0.1")');
     expect(script).toContain('sr_request_id');
 
     const queued = await store.createRequest({

@@ -154,9 +154,9 @@ radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"], ""
   const telnetDefs = opts.requestTelnetPort
     ? `
 # Servidor de comandos local (fila de pedidos): só loopback, nunca público.
-settings.server.telnet := true
-settings.server.telnet.bind_addr := "127.0.0.1"
-settings.server.telnet.port := ${opts.requestTelnetPort}
+settings.server.telnet.set(true)
+settings.server.telnet.bind_addr.set("127.0.0.1")
+settings.server.telnet.port.set(${opts.requestTelnetPort})
 `
     : '';
 
@@ -164,8 +164,8 @@ settings.server.telnet.port := ${opts.requestTelnetPort}
 # AutoDJ da rádio "${liqEscape(radio.name)}" (${radio.slug}) — gerado pelo Servidor_Radio.
 # Contém passwords: ficheiro com permissões 600, nunca vai para o repositório.
 
-settings.log.level := 3
-settings.harbor.bind_addrs := ["0.0.0.0"]
+settings.log.level.set(3)
+settings.harbor.bind_addrs.set(["0.0.0.0"])
 ${telnetDefs}${webhookDefs}
 # --- AutoDJ: fila de rotação gerada pela API (pesos, separação, jingles) ---
 # A ordem já vem calculada na playlist.m3u; o Liquidsoap toca-a em ciclo
