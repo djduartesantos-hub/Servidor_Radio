@@ -17,8 +17,10 @@ RUN npm run build -w @servidor-radio/api
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
+# liquidsoap-plugin-all já não existe no Debian bookworm: os plugins
+# (ffmpeg/lame/flac) vêm como dependências do pacote liquidsoap.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends liquidsoap liquidsoap-plugin-all icecast2 ca-certificates \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends liquidsoap icecast2 ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --create-home --uid 10001 radio \
   && mkdir -p /data \
