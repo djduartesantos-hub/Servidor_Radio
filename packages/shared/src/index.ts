@@ -349,3 +349,111 @@ export type RealtimeEvent =
 
 export const BITRATE_OPTIONS = [64, 96, 128, 192, 256, 320] as const;
 export const RESERVED_SLUGS = ['admin', 'api', 'login', 'radio', 'radios', 'dashboard', 'health'];
+
+/* ---------- Estatísticas, estado e eventos (Fase 5) ---------- */
+
+export type StatsPeriod = '24h' | '7d' | '30d';
+
+/** Amostra periódica de ouvintes de uma rádio (lida do Icecast). */
+export interface ListenerSample {
+  id: string;
+  radioId: string;
+  listeners: number;
+  sampledAt: string;
+}
+
+/** Ponto da série temporal de ouvintes (média e pico do intervalo). */
+export interface ListenerSeriesPoint {
+  /** Início do intervalo (ISO). */
+  t: string;
+  avgListeners: number;
+  peakListeners: number;
+}
+
+export interface TopTrack {
+  title: string;
+  artist: string;
+  plays: number;
+}
+
+export interface TopArtist {
+  artist: string;
+  plays: number;
+}
+
+export interface DjHours {
+  username: string;
+  displayName: string;
+  sessions: number;
+  seconds: number;
+}
+
+/** Estatísticas agregadas de uma rádio (ou de várias, no global do admin). */
+export interface RadioStats {
+  period: StatsPeriod;
+  from: string;
+  to: string;
+  radioIds: string[];
+  currentListeners: number;
+  peakListeners: number;
+  avgListeners: number;
+  /** Horas ouvidas estimadas a partir das amostras. */
+  listeningHours: number;
+  samples: number;
+  series: ListenerSeriesPoint[];
+  plays: number;
+  topTracks: TopTrack[];
+  topArtists: TopArtist[];
+  mostRequested: { title: string; artist: string; requests: number }[];
+  requests: { total: number; played: number; rejected: number; pending: number };
+  djHours: DjHours[];
+  library: { tracks: number; addedInPeriod: number; usedBytes: number };
+}
+
+/** Evento do sistema (arranques, crashes, restarts, alertas). */
+export interface SystemEvent {
+  id: string;
+  kind: string;
+  level: 'info' | 'warn' | 'error';
+  radioId: string | null;
+  message: string;
+  createdAt: string;
+}
+
+export interface HealthAlert {
+  level: 'warn' | 'error';
+  message: string;
+  radioId: string | null;
+}
+
+/** Relatório de saúde detalhado (só admin). */
+export interface HealthReport {
+  status: 'ok' | 'degraded';
+  time: string;
+  uptimeSeconds: number;
+  api: { ok: true; store: 'memory' | 'postgres'; nodeVersion: string };
+  database: { ok: boolean; error: string | null };
+  icecast: {
+    enabled: boolean;
+    running: boolean;
+    pid: number | null;
+    restarts: number;
+    lastError: string | null;
+    reachable: boolean | null;
+  };
+  disk: { dataDir: string; usedBytes: number; totalBytes: number | null; usedPercent: number | null };
+  radios: {
+    id: string;
+    slug: string;
+    name: string;
+    state: StreamState;
+    mount: string;
+    listeners: number;
+    isLive: boolean;
+    lastError: string | null;
+    diskUsedBytes: number;
+    diskQuotaBytes: number;
+  }[];
+  alerts: HealthAlert[];
+  recentEvents: SystemEvent[];
+}
