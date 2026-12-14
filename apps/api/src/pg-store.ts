@@ -4,6 +4,8 @@ import type {
   ChatModerator,
   ChatSanction,
   DjSession,
+  ListenerSample,
+  SystemEvent,
   PlayHistoryEntry,
   Playlist,
   PlaylistTrackEntry,
@@ -18,6 +20,7 @@ import {
   normalizeRadio,
   normalizeRequest,
   normalizeTrack,
+  type LoginAttempt,
   type RadioDjRecord,
   type Store,
   type UserRecord,
@@ -91,6 +94,18 @@ export class PgStore implements Store {
     return rows.map((r) => fromRow<T>(r));
   }
 
+  async ping() {
+    try {
+      await this.pool.query('SELECT 1');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async countUsers() {
+    const { rows } = await this.pool.query('SELECT COUNT(*)::int AS total FROM users');
+    return Number(rows[0]?.total ?? 0);
+  }
   createUser(input: Omit<UserRecord, 'id' | 'createdAt'>) {
     return this.insert<UserRecord>('users', { ...input });
   }
@@ -277,8 +292,14 @@ export class PgStore implements Store {
     if (!playlist) return [];
     return (await this.listPlaylistTracks(playlist.id)).map((e) => e.track);
   }
-  addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>) {
-    return this.insert<PlayHistoryEntry>('play_history', { ...input });
+  addPlayHistory(
+    input: Omit<PlayHistoryEntry, 'id' | 'playedAt'> & Partial<Pick<PlayHistoryEntry, 'playedAt'>>,
+  ) {
+    const { playedAt, ...rest } = input;
+    return this.insert<PlayHistoryEntry>('play_history', {
+      ...rest,
+      ...(playedAt ? { playedAt } : {}),
+    });
   }
   listPlayHistory(radioId: string, limit: number) {
     return this.many<PlayHistoryEntry>(
@@ -434,6 +455,96 @@ export class PgStore implements Store {
     return this.many<DjSession>(
       'SELECT * FROM dj_sessions WHERE radio_id = $1 ORDER BY started_at DESC LIMIT $2',
       [radioId, limit],
+    );
+  }
+  /* Estatísticas, eventos e segurança (Fase 5) */
+  addListenerSample(input: { radioId: string; listeners: number; sampledAt?: string }) {
+    const { sampledAt, ...rest } = input;
+    return this.insert<ListenerSample>('listener_samples', {
+      ...rest,
+      ...(sampledAt ? { sampledAt } : {}),
+    });
+  }
+  listListenerSamples(radioIds: string[], fromIso: string, toIso: string) {
+    return this.many<ListenerSample>(
+      `SELECT * FROM listener_samples
+       WHERE radio_id = ANY($1::uuid[]) AND sampled_at >= $2 AND sampled_at <= $3
+       ORDER BY sampled_at`,
+      [radioIds, fromIso, toIso],
+    );
+  }
+  async pruneListenerSamples(olderThanIso: string) {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM listener_samples WHERE sampled_at < $1',
+      [olderThanIso],
+    );
+    return rowCount ?? 0;
+  }
+  addSystemEvent(input: Omit<SystemEvent, 'id' | 'createdAt'>) {
+    return this.insert<SystemEvent>('system_events', { ...input });
+  }
+  listSystemEvents(limit: number, radioId?: string) {
+    return radioId
+      ? this.many<SystemEvent>(
+          'SELECT * FROM system_events WHERE radio_id = $1 ORDER BY created_at DESC LIMIT $2',
+          [radioId, limit],
+        )
+      : this.many<SystemEvent>(
+          'SELECT * FROM system_events ORDER BY created_at DESC LIMIT $1',
+          [limit],
+        );
+  }
+  async recordLoginAttempt(input: Omit<LoginAttempt, 'createdAt'>) {
+    await this.pool.query(
+      'INSERT INTO login_attempts (email, ip, success) VALUES ($1, $2, $3)',
+      [input.email.toLowerCase(), input.ip, input.success],
+    );
+  }
+  async listLoginFailures(email: string, ip: string, sinceIso: string) {
+    // Só falhas depois do último sucesso (da conta ou do IP) contam.
+    const { rows } = await this.pool.query(
+      `SELECT email, ip, success, created_at FROM login_attempts
+       WHERE success = false AND created_at >= $3
+         AND (email = $1 OR ip = $2)
+         AND created_at > COALESCE(
+           (SELECT MAX(created_at) FROM login_attempts
+            WHERE success = true AND (email = $1 OR ip = $2) AND created_at >= $3),
+           '-infinity'::timestamptz)
+       ORDER BY created_at`,
+      [email.toLowerCase(), ip, sinceIso],
+    );
+    return rows.map((r) => fromRow<LoginAttempt>(r as Row));
+  }
+  async pruneLoginAttempts(olderThanIso: string) {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM login_attempts WHERE created_at < $1',
+      [olderThanIso],
+    );
+    return rowCount ?? 0;
+  }
+  listPlayHistoryInPeriod(radioIds: string[], fromIso: string, toIso: string) {
+    return this.many<PlayHistoryEntry>(
+      `SELECT * FROM play_history
+       WHERE radio_id = ANY($1::uuid[]) AND played_at >= $2 AND played_at <= $3
+       ORDER BY played_at`,
+      [radioIds, fromIso, toIso],
+    );
+  }
+  async listRequestsInPeriod(radioIds: string[], fromIso: string, toIso: string) {
+    const rows = await this.many<SongRequest>(
+      `SELECT * FROM song_requests
+       WHERE radio_id = ANY($1::uuid[]) AND created_at >= $2 AND created_at <= $3
+       ORDER BY created_at`,
+      [radioIds, fromIso, toIso],
+    );
+    return rows.map(normalizeRequest);
+  }
+  listDjSessionsInPeriod(radioIds: string[], fromIso: string, toIso: string) {
+    return this.many<DjSession>(
+      `SELECT * FROM dj_sessions
+       WHERE radio_id = ANY($1::uuid[]) AND started_at >= $2 AND started_at <= $3
+       ORDER BY started_at`,
+      [radioIds, fromIso, toIso],
     );
   }
 }

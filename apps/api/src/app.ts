@@ -7,6 +7,8 @@ import {
   DEFAULT_RADIO_SETTINGS,
   DEFAULT_ROTATION,
   RESERVED_SLUGS,
+  type HealthAlert,
+  type HealthReport,
   type NowPlaying,
   type PlaylistWithTracks,
   type PublicTrack,
@@ -25,7 +27,22 @@ import {
   systemChatMessage,
 } from './community.js';
 import { RealtimeHub } from './realtime.js';
-import { hashPassword, signToken, verifyPassword, verifyToken, type TokenPayload } from './auth.js';
+import {
+  hashPassword,
+  passwordPolicyError,
+  signToken,
+  verifyPassword,
+  verifyToken,
+  type TokenPayload,
+} from './auth.js';
+import { RateLimiter, loginLockoutMinutesLeft, securityHeaders } from './security.js';
+import {
+  computeStats,
+  listenersCsv,
+  parsePeriod,
+  periodRange,
+  playHistoryCsv,
+} from './stats.js';
 import type { Config } from './config.js';
 import { publicDj, publicUser, type Store, type UserRecord } from './store.js';
 import { applyMetadata, type Orchestrator } from './orchestrator.js';
@@ -42,8 +59,8 @@ import {
   sniffImageFormat,
 } from './library.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { basename, join, resolve, sep } from 'node:path';
+import { mkdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -142,8 +159,65 @@ export async function buildApp(
   store: Store,
   orchestrator: Orchestrator | null = null,
 ): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false });
-  await app.register(cors, { origin: true });
+  const startedAt = Date.now();
+  const app = Fastify({
+    logger: false,
+    trustProxy: config.security.trustProxy,
+    bodyLimit: 1024 * 1024,
+  });
+  // CORS restrito: lista configurável; em produção sem lista, só mesma
+  // origem (o painel passa pelo reverse proxy). Em dev, qualquer origem.
+  await app.register(cors, {
+    origin:
+      config.security.corsOrigins.length > 0
+        ? config.security.corsOrigins
+        : config.nodeEnv === 'production'
+          ? false
+          : true,
+  });
+
+  const rateLimiter = new RateLimiter();
+  const clientIp = (req: FastifyRequest): string => {
+    const forwarded = config.security.trustProxy ? req.headers['x-forwarded-for'] : undefined;
+    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0];
+    return (first?.trim() || req.ip || '?').replace(/^::ffff:/, '');
+  };
+  /** Aplica um limite; devolve true se o pedido foi recusado (429). */
+  const rateLimited = (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): boolean => {
+    const result = rateLimiter.hit(key, limit, windowMs);
+    reply.header('x-ratelimit-remaining', String(Math.min(result.remaining, 999999)));
+    if (result.allowed) return false;
+    reply.header('retry-after', String(result.retryAfterSeconds));
+    fail(reply, 429, 'demasiados pedidos — tenta outra vez daqui a pouco');
+    return true;
+  };
+
+  app.addHook('onRequest', async (req, reply) => {
+    for (const [name, value] of Object.entries(securityHeaders(config.nodeEnv === 'production'))) {
+      reply.header(name, value);
+    }
+    // Webhooks internos e WebSocket têm os seus próprios limites.
+    if (req.url.startsWith('/internal/') || req.url.startsWith('/ws')) return;
+    if (
+      rateLimited(req, reply, `global:${clientIp(req)}`, config.security.rateLimitPerMinute, 60_000)
+    ) {
+      return reply;
+    }
+  });
+
+  // Erros nunca vazam detalhes internos (nem segredos) para o cliente.
+  app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
+    const status = err.statusCode ?? 500;
+    if (status >= 500) console.error(`[api] erro em ${req.method} ${req.url}:`, err.message);
+    return fail(reply, status, status >= 500 ? 'erro interno do servidor' : err.message);
+  });
+  app.setNotFoundHandler((req, reply) => fail(reply, 404, 'rota não encontrada'));
   await app.register(multipart, {
     limits: {
       fileSize: Math.max(config.uploads.maxFileMb, config.uploads.maxCoverMb) * 1024 * 1024,
@@ -151,11 +225,24 @@ export async function buildApp(
     },
   });
 
+  // Sessões revogadas (logout/rotação). Em memória: uma instância de API;
+  // com várias instâncias, passar para Redis (ver README).
+  const revokedSessions = new Map<string, number>();
+  const revokeSession = (payload: TokenPayload) => {
+    revokedSessions.set(payload.jti, payload.exp);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    for (const [jti, exp] of revokedSessions) {
+      if (exp < nowSeconds) revokedSessions.delete(jti);
+    }
+  };
+
   const requireAuth = async (req: FastifyRequest, reply: FastifyReply) => {
     const header = req.headers.authorization;
     const token = header?.startsWith('Bearer ') ? header.slice(7) : null;
     const payload = token ? verifyToken(token, config.jwtSecret) : null;
-    if (!payload) return fail(reply, 401, 'não autenticado');
+    if (!payload || revokedSessions.has(payload.jti)) {
+      return fail(reply, 401, 'não autenticado');
+    }
     req.auth = payload;
   };
 
@@ -270,11 +357,7 @@ export async function buildApp(
     return payload ? store.findUserById(payload.sub) : null;
   };
 
-  const requestIp = (req: FastifyRequest): string => {
-    const forwarded = req.headers['x-forwarded-for'];
-    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0];
-    return (first?.trim() || req.ip || '?').replace(/^::ffff:/, '');
-  };
+  const requestIp = clientIp;
 
   /** Anuncia no chat (sistema) e difunde em tempo real, se a rádio quiser. */
   const announce = async (radio: Radio, body: string) => {
@@ -304,9 +387,22 @@ export async function buildApp(
 
   // ---------- Autenticação ----------
   app.post('/auth/register', async (req, reply) => {
+    if (
+      rateLimited(
+        req,
+        reply,
+        `register:${clientIp(req)}`,
+        config.security.registerRateLimitPerHour,
+        3600_000,
+      )
+    ) {
+      return reply;
+    }
     const parsed = credentialsSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, parsed.error.issues[0]?.message ?? 'dados inválidos');
     const { email, password, name } = parsed.data;
+    const policyError = passwordPolicyError(password);
+    if (policyError) return fail(reply, 400, policyError);
     if (await store.findUserByEmail(email)) return fail(reply, 409, 'email já registado');
     const user = await store.createUser({
       email: email.toLowerCase(),
@@ -322,13 +418,51 @@ export async function buildApp(
   });
 
   app.post('/auth/login', async (req, reply) => {
+    if (
+      rateLimited(req, reply, `login:${clientIp(req)}`, config.security.loginRateLimitPerMinute, 60_000)
+    ) {
+      return reply;
+    }
     const parsed = credentialsSchema.omit({ name: true }).safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'dados inválidos');
-    const user = await store.findUserByEmail(parsed.data.email);
+    const email = parsed.data.email.toLowerCase();
+    const ip = clientIp(req);
+    // Bloqueio progressivo anti brute-force (conta e/ou IP).
+    const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const failures = await store.listLoginFailures(email, ip, since).catch(() => []);
+    const lockedMinutes = loginLockoutMinutesLeft(
+      failures,
+      config.security.loginMaxFailures,
+      config.security.loginLockoutMinutes,
+    );
+    if (lockedMinutes > 0) {
+      reply.header('retry-after', String(lockedMinutes * 60));
+      return fail(
+        reply,
+        429,
+        `demasiadas tentativas falhadas — tenta outra vez daqui a ${lockedMinutes} minuto(s)`,
+      );
+    }
+    const user = await store.findUserByEmail(email);
     if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
+      await store.recordLoginAttempt({ email, ip, success: false }).catch(() => undefined);
       return fail(reply, 401, 'credenciais inválidas');
     }
+    await store.recordLoginAttempt({ email, ip, success: true }).catch(() => undefined);
     return { token: issueToken(user), user: publicUser(user) };
+  });
+
+  // Rotação de sessão: troca o token atual por um novo e revoga o antigo.
+  app.post('/auth/refresh', { preHandler: requireAuth }, async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user || !req.auth) return fail(reply, 401, 'não autenticado');
+    revokeSession(req.auth);
+    return { token: issueToken(user), user: publicUser(user) };
+  });
+
+  app.post('/auth/logout', { preHandler: requireAuth }, async (req, reply) => {
+    if (req.auth) revokeSession(req.auth);
+    return reply.code(204).send();
   });
 
   app.get('/auth/me', { preHandler: requireAuth }, async (req, reply) => {
@@ -522,6 +656,17 @@ export async function buildApp(
   app.post('/radios/:id/tracks/upload', { preHandler: requireAuth }, async (req, reply) => {
     const radio = await manageRadio(req, reply);
     if (!radio) return reply;
+    if (
+      rateLimited(
+        req,
+        reply,
+        `upload:${req.auth?.sub ?? clientIp(req)}`,
+        config.security.uploadRateLimitPerHour,
+        3600_000,
+      )
+    ) {
+      return reply;
+    }
     if (!req.isMultipart()) return fail(reply, 400, 'esperado multipart/form-data');
     const mediaDir = join(radioDir(radio.slug), 'media');
     const coversDir = join(radioDir(radio.slug), 'covers');
@@ -853,6 +998,8 @@ export async function buildApp(
     if (!radio) return reply;
     const parsed = djSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, parsed.error.issues[0]?.message ?? 'dados inválidos');
+    const djPolicyError = passwordPolicyError(parsed.data.password);
+    if (djPolicyError) return fail(reply, 400, djPolicyError);
     if (await store.findDjByUsername(radio.id, parsed.data.username)) {
       return fail(reply, 409, 'utilizador já existe nesta rádio');
     }
@@ -893,6 +1040,10 @@ export async function buildApp(
     const found = await manageDj(req, reply);
     if (!found) return reply;
     const parsed = z.object({ password: z.string().min(8).max(200) }).safeParse(req.body);
+    if (parsed.success) {
+      const policyError = passwordPolicyError(parsed.data.password);
+      if (policyError) return fail(reply, 400, policyError);
+    }
     if (!parsed.success) return fail(reply, 400, 'password tem de ter pelo menos 8 caracteres');
     const dj = await store.updateDj(found.dj.id, {
       passwordHash: hashPassword(parsed.data.password),
@@ -960,6 +1111,17 @@ export async function buildApp(
   });
 
   app.post('/public/radios/:slug/requests', async (req, reply) => {
+    if (
+      rateLimited(
+        req,
+        reply,
+        `requests:${clientIp(req)}`,
+        config.security.requestRateLimitPerMinute,
+        60_000,
+      )
+    ) {
+      return reply;
+    }
     const radio = await publicRadio(req, reply);
     if (!radio) return reply;
     const parsed = z
@@ -1004,6 +1166,11 @@ export async function buildApp(
 
   // Fallback HTTP do chat (o caminho principal é o WebSocket /ws).
   app.post('/public/radios/:slug/chat', async (req, reply) => {
+    if (
+      rateLimited(req, reply, `chat:${clientIp(req)}`, config.security.chatRateLimitPerMinute, 60_000)
+    ) {
+      return reply;
+    }
     const radio = await publicRadio(req, reply);
     if (!radio) return reply;
     const parsed = z
@@ -1259,6 +1426,245 @@ export async function buildApp(
       return { radio: fresh, stream: streamStatus(fresh) };
     });
   }
+
+
+  // ---------- Estatísticas, relatórios e estado (Fase 5) ----------
+  const loadStats = async (radios: Radio[], periodValue: unknown) => {
+    const period = parsePeriod(periodValue);
+    const { from, to } = periodRange(period);
+    const ids = radios.map((r) => r.id);
+    const [samples, history, requests, djSessions, trackLists] = await Promise.all([
+      store.listListenerSamples(ids, from.toISOString(), to.toISOString()),
+      store.listPlayHistoryInPeriod(ids, from.toISOString(), to.toISOString()),
+      store.listRequestsInPeriod(ids, from.toISOString(), to.toISOString()),
+      store.listDjSessionsInPeriod(ids, from.toISOString(), to.toISOString()),
+      Promise.all(radios.map((r) => store.listTracks(r.id))),
+    ]);
+    return computeStats({
+      period,
+      from,
+      to,
+      radios,
+      samples,
+      history,
+      requests,
+      djSessions,
+      tracks: trackLists.flat(),
+      sampleIntervalSeconds: Math.max(1, config.stats.sampleIntervalSeconds || 60),
+    });
+  };
+
+  const requireAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
+    const user = await currentUser(req);
+    if (!user) {
+      fail(reply, 401, 'não autenticado');
+      return null;
+    }
+    if (user.role !== 'admin') {
+      fail(reply, 403, 'só o administrador pode ver isto');
+      return null;
+    }
+    return user;
+  };
+
+  app.get('/radios/:id/stats', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    const stats = await loadStats([radio], (req.query as { period?: string }).period);
+    return { stats };
+  });
+
+  // Resumo para os cartões do dashboard (rádios do utilizador; admin: todas).
+  app.get('/stats/summary', { preHandler: requireAuth }, async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return fail(reply, 401, 'não autenticado');
+    const radios = await store.listRadios(user.role === 'admin' ? undefined : user.id);
+    const stats = await loadStats(radios, (req.query as { period?: string }).period);
+    return { stats };
+  });
+
+  app.get('/admin/stats', { preHandler: requireAuth }, async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return reply;
+    const radios = await store.listRadios();
+    const stats = await loadStats(radios, (req.query as { period?: string }).period);
+    return {
+      stats,
+      totals: { radios: radios.length, users: await store.countUsers() },
+      radios: radios.map((r) => ({ id: r.id, slug: r.slug, name: r.name, listeners: r.listeners })),
+    };
+  });
+
+  const sendCsv = async (
+    reply: FastifyReply,
+    radios: Radio[],
+    query: { type?: string; period?: string },
+    filenameBase: string,
+  ) => {
+    const period = parsePeriod(query.period);
+    const { from, to } = periodRange(period);
+    const ids = radios.map((r) => r.id);
+    const byId = new Map(radios.map((r) => [r.id, r]));
+    let csv: string;
+    let kind: string;
+    if (query.type === 'listeners') {
+      kind = 'ouvintes';
+      csv = listenersCsv(
+        await store.listListenerSamples(ids, from.toISOString(), to.toISOString()),
+        byId,
+      );
+    } else {
+      kind = 'historico';
+      const [history, trackLists] = await Promise.all([
+        store.listPlayHistoryInPeriod(ids, from.toISOString(), to.toISOString()),
+        Promise.all(radios.map((r) => store.listTracks(r.id))),
+      ]);
+      csv = playHistoryCsv(history, byId, trackLists.flat());
+    }
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="${filenameBase}-${kind}-${period}.csv"`)
+      .send(csv);
+  };
+
+  app.get('/radios/:id/stats/export.csv', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    return sendCsv(reply, [radio], req.query as { type?: string; period?: string }, radio.slug);
+  });
+
+  app.get('/admin/stats/export.csv', { preHandler: requireAuth }, async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return reply;
+    return sendCsv(
+      reply,
+      await store.listRadios(),
+      req.query as { type?: string; period?: string },
+      'todas-as-radios',
+    );
+  });
+
+  app.get('/radios/:id/events', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    return { events: await store.listSystemEvents(50, radio.id) };
+  });
+
+  app.get('/admin/events', { preHandler: requireAuth }, async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return reply;
+    const limit = Math.min(200, Math.max(1, Number((req.query as { limit?: string }).limit ?? 50) || 50));
+    return { events: await store.listSystemEvents(limit) };
+  });
+
+  const healthReport = async (): Promise<HealthReport> => {
+    const radios = await store.listRadios();
+    const dbOk = await store.ping().catch(() => false);
+    const icecast = orchestrator
+      ? {
+          enabled: true,
+          ...orchestrator.icecastStatus(),
+          reachable: await orchestrator.checkIcecastReachable().catch(() => false),
+        }
+      : {
+          enabled: false,
+          running: false,
+          pid: null,
+          restarts: 0,
+          lastError: 'orquestrador desativado',
+          startedAt: null,
+          reachable: null,
+        };
+    // Disco: volume da pasta de dados + bytes da biblioteca.
+    let totalBytes: number | null = null;
+    let usedPercent: number | null = null;
+    try {
+      const dataDirPath = resolve(config.orchestrator.dataDir);
+      const fsStats = await statfs(dataDirPath).catch(() => statfs(dirname(dataDirPath)));
+      totalBytes = Number(fsStats.bsize) * Number(fsStats.blocks);
+      const freeBytes = Number(fsStats.bsize) * Number(fsStats.bavail);
+      usedPercent =
+        totalBytes > 0 ? Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10 : null;
+    } catch {
+      /* pasta ainda não existe (dev sem orquestrador) */
+    }
+    const radioRows = await Promise.all(
+      radios.map(async (radio) => {
+        const stream = streamStatus(radio);
+        return {
+          id: radio.id,
+          slug: radio.slug,
+          name: radio.name,
+          state: stream.state,
+          mount: radio.mount,
+          listeners: radio.listeners,
+          isLive: radio.isLive,
+          lastError: stream.lastError,
+          diskUsedBytes: await store.diskUsageBytes(radio.id),
+          diskQuotaBytes: radio.diskQuotaMb * 1024 * 1024,
+        };
+      }),
+    );
+    const alerts: HealthAlert[] = [];
+    if (!dbOk) alerts.push({ level: 'error', message: 'Base de dados não responde', radioId: null });
+    if (icecast.enabled && !icecast.running) {
+      alerts.push({ level: 'error', message: 'Icecast não está a correr', radioId: null });
+    } else if (icecast.enabled && icecast.reachable === false) {
+      alerts.push({ level: 'warn', message: 'Icecast não responde ao estado', radioId: null });
+    }
+    if (usedPercent !== null && usedPercent >= config.stats.diskAlertPercent) {
+      alerts.push({
+        level: 'warn',
+        message: `Disco a ${usedPercent}% (limiar ${config.stats.diskAlertPercent}%)`,
+        radioId: null,
+      });
+    }
+    for (const row of radioRows) {
+      if (row.state === 'error' || row.state === 'restarting') {
+        alerts.push({
+          level: row.state === 'error' ? 'error' : 'warn',
+          message: `Rádio ${row.slug} em estado ${row.state}${row.lastError ? `: ${row.lastError}` : ''}`,
+          radioId: row.id,
+        });
+      }
+      if (row.diskQuotaBytes > 0 && row.diskUsedBytes / row.diskQuotaBytes >= 0.9) {
+        alerts.push({
+          level: 'warn',
+          message: `Rádio ${row.slug} com a biblioteca a ${Math.round((row.diskUsedBytes / row.diskQuotaBytes) * 100)}% da quota`,
+          radioId: row.id,
+        });
+      }
+    }
+    return {
+      status: alerts.some((a) => a.level === 'error') ? 'degraded' : 'ok',
+      time: new Date().toISOString(),
+      uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+      api: { ok: true, store: store.kind, nodeVersion: process.version },
+      database: { ok: dbOk, error: dbOk ? null : 'sem resposta ao ping' },
+      icecast: {
+        enabled: icecast.enabled,
+        running: icecast.running,
+        pid: icecast.pid,
+        restarts: icecast.restarts,
+        lastError: icecast.lastError,
+        reachable: icecast.reachable,
+      },
+      disk: {
+        dataDir: resolve(config.orchestrator.dataDir),
+        usedBytes: radioRows.reduce((sum, r) => sum + r.diskUsedBytes, 0),
+        totalBytes,
+        usedPercent,
+      },
+      radios: radioRows,
+      alerts,
+      recentEvents: await store.listSystemEvents(50),
+    };
+  };
+
+  // Saúde detalhada: só admin (o /health público continua mínimo).
+  const detailedHealth = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!(await requireAdmin(req, reply))) return reply;
+    return healthReport();
+  };
+  app.get('/admin/health', { preHandler: requireAuth }, detailedHealth);
+  app.get('/health/detailed', { preHandler: requireAuth }, detailedHealth);
 
   app.get('/public/radios/:slug/history', async (req, reply) => {
     const { slug } = req.params as { slug: string };

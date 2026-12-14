@@ -3,6 +3,8 @@ import { loadConfig } from './config.js';
 import { Orchestrator } from './orchestrator.js';
 import { PgStore } from './pg-store.js';
 import { seed } from './seed.js';
+import { StatsSampler } from './stats.js';
+import { createBackup } from './backup.js';
 import { MemoryStore, type Store } from './store.js';
 
 const config = loadConfig();
@@ -29,6 +31,45 @@ if (orchestrator) {
   }
 }
 
+// Amostragem de ouvintes para estatísticas (lê o Icecast via orquestrador).
+const sampler = new StatsSampler(config, store, {
+  pollIcecast: orchestrator ? () => orchestrator.pollIcecastOnce() : undefined,
+});
+sampler.start();
+void store
+  .addSystemEvent({ kind: 'api.started', level: 'info', radioId: null, message: 'API iniciada' })
+  .catch(() => undefined);
+
+// Backup automático opcional (BACKUP_INTERVAL_HOURS > 0). No Docker Compose
+// há também o serviço `backup` com pg_dump da mesma versão do Postgres.
+let backupTimer: ReturnType<typeof setInterval> | null = null;
+if (config.backup.intervalHours > 0) {
+  const runBackup = () =>
+    void createBackup(config)
+      .then(({ dir }) =>
+        store.addSystemEvent({
+          kind: 'backup.created',
+          level: 'info',
+          radioId: null,
+          message: `Backup automático criado: ${dir}`,
+        }),
+      )
+      .catch((err) => {
+        console.error('[backup] falhou:', err);
+        void store
+          .addSystemEvent({
+            kind: 'backup.failed',
+            level: 'error',
+            radioId: null,
+            message: `Backup automático falhou: ${err instanceof Error ? err.message : err}`,
+          })
+          .catch(() => undefined);
+      });
+  backupTimer = setInterval(runBackup, config.backup.intervalHours * 3600_000);
+  backupTimer.unref?.();
+  console.log(`[backup] automático a cada ${config.backup.intervalHours}h para ${config.backup.dir}`);
+}
+
 let closing = false;
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
@@ -36,6 +77,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     closing = true;
     console.log(`[api] ${signal}: a parar orquestrador e API…`);
     void (async () => {
+      sampler.stop();
+      if (backupTimer) clearInterval(backupTimer);
       await orchestrator?.shutdown().catch(() => undefined);
       await app.close().catch(() => undefined);
       process.exit(0);

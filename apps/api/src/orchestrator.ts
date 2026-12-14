@@ -238,6 +238,13 @@ export interface OrchestratorOptions {
   /** Leitura do estado do Icecast (injetável para testes). */
   fetchIcecastStatus?: () => Promise<unknown>;
   logger?: Pick<Console, 'info' | 'warn' | 'error'>;
+  /** Registo de eventos do sistema (Fase 5); por omissão grava no store. */
+  onSystemEvent?: (event: {
+    kind: string;
+    level: 'info' | 'warn' | 'error';
+    radioId: string | null;
+    message: string;
+  }) => void;
 }
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -259,7 +266,18 @@ export class Orchestrator {
     attempts: number;
     generation: number;
     restartTimer: unknown;
-  } = { handle: null, configHash: null, attempts: 0, generation: 0, restartTimer: null };
+    lastError: string | null;
+    startedAt: string | null;
+  } = {
+    handle: null,
+    configHash: null,
+    attempts: 0,
+    generation: 0,
+    restartTimer: null,
+    lastError: null,
+    startedAt: null,
+  };
+  private readonly onSystemEvent?: OrchestratorOptions['onSystemEvent'];
   private pollTimer: unknown = null;
   private shuttingDown = false;
   private queue: Promise<unknown> = Promise.resolve();
@@ -274,6 +292,7 @@ export class Orchestrator {
     this.onNowPlayingChanged = opts.onNowPlayingChanged;
     this.scheduler = opts.scheduler ?? realScheduler;
     this.log = opts.logger ?? console;
+    this.onSystemEvent = opts.onSystemEvent;
     this.dataDir = resolve(config.orchestrator.dataDir);
     this.fetchStatus =
       opts.fetchIcecastStatus ??
@@ -285,6 +304,48 @@ export class Orchestrator {
         if (!res.ok) throw new Error(`Icecast status HTTP ${res.status}`);
         return res.json();
       });
+  }
+
+  /** Grava um evento do sistema sem nunca falhar o orquestrador. */
+  private emitEvent(
+    kind: string,
+    level: 'info' | 'warn' | 'error',
+    radioId: string | null,
+    message: string,
+  ): void {
+    try {
+      if (this.onSystemEvent) this.onSystemEvent({ kind, level, radioId, message });
+      else void this.store.addSystemEvent({ kind, level, radioId, message }).catch(() => undefined);
+    } catch {
+      /* eventos nunca derrubam o streaming */
+    }
+  }
+
+  /** Estado do processo Icecast partilhado (página de estado). */
+  icecastStatus(): {
+    running: boolean;
+    pid: number | null;
+    restarts: number;
+    lastError: string | null;
+    startedAt: string | null;
+  } {
+    return {
+      running: this.icecast.handle !== null,
+      pid: this.icecast.handle?.pid ?? null,
+      restarts: this.icecast.attempts,
+      lastError: this.icecast.lastError,
+      startedAt: this.icecast.startedAt,
+    };
+  }
+
+  /** O Icecast responde ao /status-json.xsl? */
+  async checkIcecastReachable(): Promise<boolean> {
+    try {
+      await this.fetchStatus();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Liga o tempo real ao polling do Icecast (chamado pela API). */
@@ -345,6 +406,7 @@ export class Orchestrator {
       }, interval);
     }
     this.log.info('[orquestrador] iniciado');
+    this.emitEvent('orchestrator.started', 'info', null, 'Orquestrador de streaming iniciado');
   }
 
   async shutdown(): Promise<void> {
@@ -594,6 +656,12 @@ export class Orchestrator {
     );
     rt.state = 'restarting';
     this.pushLog(rt, `[orquestrador] novo arranque em ${delay}ms (tentativa ${rt.attempts})`);
+    this.emitEvent(
+      'radio.crash',
+      'error',
+      rt.radio.id,
+      `AutoDJ de ${rt.radio.slug} caiu (${rt.lastError}); novo arranque em ${delay}ms (tentativa ${rt.attempts})`,
+    );
     if (rt.restartTimer) this.scheduler.clearTimeout(rt.restartTimer);
     rt.restartTimer = this.scheduler.setTimeout(() => {
       if (!this.shuttingDown && rt.radio.status === 'active' && rt.radio.streamEnabled) {
@@ -667,6 +735,8 @@ export class Orchestrator {
       return;
     }
     this.icecast.handle = handle;
+    this.icecast.startedAt = new Date().toISOString();
+    this.icecast.lastError = null;
     handle.onOutput((line) => this.log.info(`[icecast] ${this.redact(line)}`));
     handle.onError((err) => this.onIcecastGone(generation, err.message));
     handle.onExit((code, signal) =>
@@ -677,6 +747,7 @@ export class Orchestrator {
   private onIcecastGone(generation: number, reason: string): void {
     if (generation !== this.icecast.generation || this.shuttingDown) return;
     this.icecast.handle = null;
+    this.icecast.lastError = this.redact(reason);
     this.icecast.attempts += 1;
     const delay = Math.min(
       this.config.orchestrator.restartMaxDelayMs,
@@ -684,6 +755,12 @@ export class Orchestrator {
     );
     this.log.error(
       `[orquestrador] Icecast caiu (${this.redact(reason)}); novo arranque em ${delay}ms`,
+    );
+    this.emitEvent(
+      'icecast.crash',
+      'error',
+      null,
+      `Icecast caiu (${this.icecast.lastError}); novo arranque em ${delay}ms`,
     );
     if (this.icecast.restartTimer) this.scheduler.clearTimeout(this.icecast.restartTimer);
     this.icecast.restartTimer = this.scheduler.setTimeout(() => this.startIcecast(), delay);

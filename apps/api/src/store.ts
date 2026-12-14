@@ -6,6 +6,8 @@ import {
   type ChatModerator,
   type ChatSanction,
   type DjSession,
+  type ListenerSample,
+  type SystemEvent,
   type PlayHistoryEntry,
   type Playlist,
   type PlaylistTrackEntry,
@@ -25,8 +27,18 @@ export interface RadioDjRecord extends RadioDj {
   passwordHash: string;
 }
 
+export interface LoginAttempt {
+  email: string;
+  ip: string;
+  success: boolean;
+  createdAt: string;
+}
+
 export interface Store {
   kind: 'memory' | 'postgres';
+  /** Verifica a ligação à base de dados (página de estado). */
+  ping(): Promise<boolean>;
+  countUsers(): Promise<number>;
   createUser(input: Omit<UserRecord, 'id' | 'createdAt'>): Promise<UserRecord>;
   findUserByEmail(email: string): Promise<UserRecord | null>;
   findUserById(id: string): Promise<UserRecord | null>;
@@ -74,7 +86,9 @@ export interface Store {
   ): Promise<ChatSanction | null>;
   /** Faixas da playlist predefinida da rádio (vazio = usar toda a biblioteca). */
   listDefaultPlaylistTracks(radioId: string): Promise<Track[]>;
-  addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>): Promise<PlayHistoryEntry>;
+  addPlayHistory(
+    input: Omit<PlayHistoryEntry, 'id' | 'playedAt'> & Partial<Pick<PlayHistoryEntry, 'playedAt'>>,
+  ): Promise<PlayHistoryEntry>;
   listPlayHistory(radioId: string, limit: number): Promise<PlayHistoryEntry[]>;
   /* Playlists e rotação */
   listPlaylists(radioId: string): Promise<Playlist[]>;
@@ -100,6 +114,24 @@ export interface Store {
   /** Fecha a sessão aberta do locutor (ou qualquer aberta da rádio). */
   closeOpenDjSession(radioId: string, username?: string): Promise<DjSession | null>;
   listDjSessions(radioId: string, limit: number): Promise<DjSession[]>;
+  /* Estatísticas, eventos e segurança (Fase 5) */
+  addListenerSample(input: {
+    radioId: string;
+    listeners: number;
+    sampledAt?: string;
+  }): Promise<ListenerSample>;
+  listListenerSamples(radioIds: string[], fromIso: string, toIso: string): Promise<ListenerSample[]>;
+  /** Remove amostras mais antigas que a data (retenção). Devolve quantas. */
+  pruneListenerSamples(olderThanIso: string): Promise<number>;
+  addSystemEvent(input: Omit<SystemEvent, 'id' | 'createdAt'>): Promise<SystemEvent>;
+  listSystemEvents(limit: number, radioId?: string): Promise<SystemEvent[]>;
+  recordLoginAttempt(input: Omit<LoginAttempt, 'createdAt'>): Promise<void>;
+  /** Falhas de login recentes da conta e/ou do IP (bloqueio progressivo). */
+  listLoginFailures(email: string, ip: string, sinceIso: string): Promise<LoginAttempt[]>;
+  pruneLoginAttempts(olderThanIso: string): Promise<number>;
+  listPlayHistoryInPeriod(radioIds: string[], fromIso: string, toIso: string): Promise<PlayHistoryEntry[]>;
+  listRequestsInPeriod(radioIds: string[], fromIso: string, toIso: string): Promise<SongRequest[]>;
+  listDjSessionsInPeriod(radioIds: string[], fromIso: string, toIso: string): Promise<DjSession[]>;
 }
 
 const now = () => new Date().toISOString();
@@ -213,7 +245,16 @@ export class MemoryStore implements Store {
   private djSessions: DjSession[] = [];
   private moderators: ChatModerator[] = [];
   private sanctions: ChatSanction[] = [];
+  private listenerSamples: ListenerSample[] = [];
+  private systemEvents: SystemEvent[] = [];
+  private loginAttempts: LoginAttempt[] = [];
 
+  async ping() {
+    return true;
+  }
+  async countUsers() {
+    return this.users.size;
+  }
   async createUser(input: Omit<UserRecord, 'id' | 'createdAt'>) {
     const user: UserRecord = { ...input, id: randomUUID(), createdAt: now() };
     this.users.set(user.id, user);
@@ -262,6 +303,8 @@ export class MemoryStore implements Store {
     this.requests = this.requests.filter((r) => r.radioId !== id);
     this.moderators = this.moderators.filter((m) => m.radioId !== id);
     this.sanctions = this.sanctions.filter((x) => x.radioId !== id);
+    this.listenerSamples = this.listenerSamples.filter((x) => x.radioId !== id);
+    this.history = this.history.filter((h) => h.radioId !== id);
     return this.radios.delete(id);
   }
   async listTracks(radioId: string) {
@@ -420,8 +463,10 @@ export class MemoryStore implements Store {
     if (!playlist) return [];
     return (await this.listPlaylistTracks(playlist.id)).map((e) => e.track);
   }
-  async addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>) {
-    const entry: PlayHistoryEntry = { ...input, id: randomUUID(), playedAt: now() };
+  async addPlayHistory(
+    input: Omit<PlayHistoryEntry, 'id' | 'playedAt'> & Partial<Pick<PlayHistoryEntry, 'playedAt'>>,
+  ) {
+    const entry: PlayHistoryEntry = { ...input, id: randomUUID(), playedAt: input.playedAt ?? now() };
     this.history.push(entry);
     return entry;
   }
@@ -543,6 +588,81 @@ export class MemoryStore implements Store {
   }
   async listDjSessions(radioId: string, limit: number) {
     return this.djSessions.filter((s) => s.radioId === radioId).slice(-limit).reverse();
+  }
+
+  /* Estatísticas, eventos e segurança (Fase 5) */
+  async addListenerSample(input: { radioId: string; listeners: number; sampledAt?: string }) {
+    const sample: ListenerSample = {
+      id: randomUUID(),
+      radioId: input.radioId,
+      listeners: input.listeners,
+      sampledAt: input.sampledAt ?? now(),
+    };
+    this.listenerSamples.push(sample);
+    return sample;
+  }
+  async listListenerSamples(radioIds: string[], fromIso: string, toIso: string) {
+    return this.listenerSamples
+      .filter((x) => radioIds.includes(x.radioId) && x.sampledAt >= fromIso && x.sampledAt <= toIso)
+      .sort((a, b) => a.sampledAt.localeCompare(b.sampledAt));
+  }
+  async pruneListenerSamples(olderThanIso: string) {
+    const before = this.listenerSamples.length;
+    this.listenerSamples = this.listenerSamples.filter((x) => x.sampledAt >= olderThanIso);
+    return before - this.listenerSamples.length;
+  }
+  async addSystemEvent(input: Omit<SystemEvent, 'id' | 'createdAt'>) {
+    const event: SystemEvent = { ...input, id: randomUUID(), createdAt: now() };
+    this.systemEvents.push(event);
+    if (this.systemEvents.length > 5000) {
+      this.systemEvents = this.systemEvents.slice(-5000);
+    }
+    return event;
+  }
+  async listSystemEvents(limit: number, radioId?: string) {
+    return this.systemEvents
+      .filter((e) => !radioId || e.radioId === radioId)
+      .slice(-limit)
+      .reverse();
+  }
+  async recordLoginAttempt(input: Omit<LoginAttempt, 'createdAt'>) {
+    this.loginAttempts.push({ ...input, email: input.email.toLowerCase(), createdAt: now() });
+  }
+  async listLoginFailures(email: string, ip: string, sinceIso: string) {
+    // Só falhas depois do último sucesso (da conta ou do IP) contam:
+    // um login certo prova que não é um ataque e repõe a contagem.
+    const attempts = this.loginAttempts.filter((a) => a.createdAt >= sinceIso);
+    const lastSuccess = attempts
+      .filter((a) => a.success && (a.email === email.toLowerCase() || a.ip === ip))
+      .map((a) => a.createdAt)
+      .sort()
+      .pop();
+    return attempts.filter(
+      (a) =>
+        !a.success &&
+        (a.email === email.toLowerCase() || a.ip === ip) &&
+        (!lastSuccess || a.createdAt > lastSuccess),
+    );
+  }
+  async pruneLoginAttempts(olderThanIso: string) {
+    const before = this.loginAttempts.length;
+    this.loginAttempts = this.loginAttempts.filter((a) => a.createdAt >= olderThanIso);
+    return before - this.loginAttempts.length;
+  }
+  async listPlayHistoryInPeriod(radioIds: string[], fromIso: string, toIso: string) {
+    return this.history
+      .filter((h) => radioIds.includes(h.radioId) && h.playedAt >= fromIso && h.playedAt <= toIso)
+      .sort((a, b) => a.playedAt.localeCompare(b.playedAt));
+  }
+  async listRequestsInPeriod(radioIds: string[], fromIso: string, toIso: string) {
+    return this.requests
+      .filter((r) => radioIds.includes(r.radioId) && r.createdAt >= fromIso && r.createdAt <= toIso)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  async listDjSessionsInPeriod(radioIds: string[], fromIso: string, toIso: string) {
+    return this.djSessions
+      .filter((x) => radioIds.includes(x.radioId) && x.startedAt >= fromIso && x.startedAt <= toIso)
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   }
 }
 
