@@ -2,11 +2,6 @@ FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json* ./
 COPY apps/api/package.json apps/api/
-# node_modules/@servidor-radio/shared é um symlink para packages/shared:
-# sem esta cópia a API cai no arranque com ERR_MODULE_NOT_FOUND.
-COPY --from=build /app/packages/shared/dist ./packages/shared/dist
-COPY packages/shared/package.json packages/shared/
-RUN sed -i 's#src/index.ts#dist/index.js#g' packages/shared/package.json
 COPY apps/web/package.json apps/web/
 COPY packages/shared/package.json packages/shared/
 RUN npm install --workspace=@servidor-radio/api --workspace=@servidor-radio/shared --include-workspace-root=false
@@ -38,6 +33,11 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY --from=build /app/apps/api/migrations ./apps/api/migrations
 COPY apps/api/package.json apps/api/
+# node_modules/@servidor-radio/shared é um symlink para packages/shared:
+# sem esta cópia a API cai no arranque com ERR_MODULE_NOT_FOUND.
+COPY --from=build /app/packages/shared/dist ./packages/shared/dist
+COPY packages/shared/package.json packages/shared/
+RUN sed -i 's#src/index.ts#dist/index.js#g' packages/shared/package.json
 RUN chown -R radio:radio /app
 USER radio
 # API, Icecast e portas harbor dos locutores (uma por rádio, a partir de 8001)
