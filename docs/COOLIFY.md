@@ -34,7 +34,7 @@ segredos gerados pelo Coolify, HTTPS automático e restart após reboot.
    | Variável | Valor |
    |---|---|
    | `ADMIN_EMAIL` | o teu email de administrador |
-   | `ADMIN_PASSWORD` | password forte (8+ com letras e números) — é a password do admin; ainda não há troca no painel |
+   | `ADMIN_PASSWORD` | password forte (**12+ caracteres**, com letras e números — em produção a API recusa arrancar com menos) — é a password do admin; ainda não há troca no painel |
    | `HARBOR_PUBLIC_HOST` | `live.exemplo.pt` (ou o IP da VPS) |
    | `PLATFORM_DOMAIN` | `exemplo.pt` (domínio base, para instruções DNS dos clientes) |
 
@@ -107,7 +107,7 @@ domínio `stream.` da plataforma.
 | Sintoma | Causa provável |
 |---|---|
 | Deploy bloqueado por variáveis | Faltam `ADMIN_EMAIL`/`ADMIN_PASSWORD`/`HARBOR_PUBLIC_HOST`/`PLATFORM_DOMAIN` |
-| API não arranca, erro de segredos | `ADMIN_PASSWORD` fraca/curta — usa 8+ com letras e números |
+| API não arranca, erro de segredos | `ADMIN_PASSWORD` fraca/curta — em produção o mínimo é **12 caracteres** (a política de registo de utilizadores é 8+, mas o arranque da API exige 12+) |
 | Domínio dá "No Available Server" | Serviço ainda a construir/arrancar, ou domínio do stream sem o `:8000` |
 | Player não toca | Domínio do stream tem de ser o do serviço `api` porta 8000, em HTTPS |
 | Locutor não liga | Portas 8001–8020 fechadas na firewall, `HARBOR_PUBLIC_HOST` errado, fora do horário ou password errada |
