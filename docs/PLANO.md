@@ -123,10 +123,17 @@ tudo gerido num painel único, rápido e bonito.
   AutoDJ; locutores com contas próprias, janelas de horário no fuso da
   rádio aplicadas na autenticação do harbor, histórico de emissões e
   dados de ligação no painel. Falta validar com Docker (stack real).
-- **Fase 3 — Página pública + player Spotify:** a tocar agora em tempo
-  real, histórico, grelha, PWA.
-- **Fase 4 — Chat + pedidos:** sala xat-style com moderação e pedidos
-  integrados no AutoDJ e no chat.
+- **Fase 3 — Página pública + player Spotify:** ✅ a tocar agora em tempo
+  real (WebSocket, salas por rádio, presença, reconexão com backoff),
+  histórico das últimas músicas, PWA por rádio (manifest + service worker
+  sem cache do stream) e Media Session. Grelha/equipa ficam para quando
+  houver dados de programas no painel.
+- **Fase 4 — Chat + pedidos:** ✅ sala xat-style (cargos com cor, avatares,
+  emojis, menções, presença, mensagens de sistema) com moderação completa
+  (apagar, silenciar, banir por conta/IP, filtro de palavras, anti-spam,
+  moderadores, retenção) e pedidos com regras no servidor integrados no
+  AutoDJ (`request.queue` do Liquidsoap via telnet local, fallback na
+  playlist) e anunciados no chat. Falta validar com Docker/Liquidsoap real.
 - **Fase 5 — Estatísticas e polimento:** relatórios, alertas, backups,
   endurecimento de segurança, página de estado.
 - **Fase 6 — Comercial (se quiseres vender):** planos pagos, faturação,

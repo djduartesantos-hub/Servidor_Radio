@@ -58,6 +58,11 @@ services:
       UPLOAD_MAX_FILE_MB: ${UPLOAD_MAX_FILE_MB:-50}
       UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-50}
       UPLOAD_MAX_COVER_MB: ${UPLOAD_MAX_COVER_MB:-5}
+      # Tempo real / chat / pedidos (telnet de pedidos é só loopback)
+      WS_HEARTBEAT_MS: ${WS_HEARTBEAT_MS:-30000}
+      WS_MAX_CONNECTIONS_PER_IP: ${WS_MAX_CONNECTIONS_PER_IP:-20}
+      CHAT_MESSAGES_PER_MINUTE: ${CHAT_MESSAGES_PER_MINUTE:-20}
+      REQUEST_TELNET_BASE_PORT: 18001
     volumes:
       # Configs geradas, playlists, logs e media das rádios
       - stream-data:/data

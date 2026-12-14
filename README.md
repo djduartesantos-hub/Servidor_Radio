@@ -11,19 +11,22 @@ ao vivo**, **pedidos musicais**, **chat estilo xat.com** e página pública com
 
 ## Estado
 
-**Fase 0 (fundação) + Fase 1 (streaming) + Fase 2 (biblioteca, playlists,
-locutores)** — monorepo, API com autenticação e quotas, painel web, página
-pública com player, **orquestrador de streaming** (criar uma rádio provisiona
-pasta/playlist/script e arranca o AutoDJ Liquidsoap ligado ao Icecast, com
-restart automático, logs e now-playing real), **biblioteca com upload**,
-**playlists/rotação com jingles** e **locutores com horários**.
+**Fases 0–4** — fundação, streaming com orquestrador (criar uma rádio
+provisiona pasta/playlist/script e arranca o AutoDJ Liquidsoap ligado ao
+Icecast, com restart automático, logs e now-playing real), **biblioteca com
+upload**, **playlists/rotação com jingles**, **locutores com horários**,
+**tempo real por WebSocket**, **chat estilo xat.com com moderação**,
+**pedidos musicais integrados no AutoDJ** e **página pública PWA** com
+player estilo Spotify.
 
 ## Arquitetura
 
 ```
-Painel Web (React) ──HTTPS──▶ API (Node + TypeScript + Fastify)
+Painel Web (React) ──HTTPS/WS──▶ API (Node + TypeScript + Fastify)
                                  ├── PostgreSQL (contas, rádios, biblioteca, chat…)
-                                 ├── Redis (filas/presença — fases seguintes)
+                                 ├── WebSocket /ws (salas por rádio: chat,
+                                 │   presença, now-playing, fila de pedidos)
+                                 ├── Redis (reservado: escala/filas futuras)
                                  └── Orquestrador de streaming (processos filhos)
                                      ├── Icecast partilhado (mount por rádio)
                                      └── Liquidsoap AutoDJ por rádio
@@ -101,6 +104,52 @@ serviço separado não muda o resto do sistema.
   é recusada, salvo se a rádio ativar "permitir fora do horário" ou o
   locutor não tiver janelas. **Histórico de emissões** (entrada/saída/
   duração) e dados de ligação prontos a copiar no painel.
+
+## Tempo real, chat e pedidos (Fase 3/4)
+
+- **WebSocket** com a biblioteca `ws` sobre o servidor HTTP do Fastify
+  (leve, sem acoplar a plugin): salas por rádio em
+  `/ws?slug=<radio>&name=<convidado>&token=<jwt opcional>`. Convidado entra
+  com nome; utilizador registado entra com a identidade e o cargo da conta.
+  Heartbeat ping/pong, reconexão automática com backoff no cliente, limite
+  de ligações por IP (`WS_MAX_CONNECTIONS_PER_IP`) e rate limit de chat
+  (`CHAT_MESSAGES_PER_MINUTE`). O polling HTTP fica como fallback
+  (histórico/now-playing/pedidos).
+  - Cliente → servidor: `{type:'chat', body}`, `{type:'ping'}`.
+  - Servidor → cliente: `hello`, `chat-history`, `chat-message`,
+    `chat-deleted`, `now-playing`, `presence`, `requests`, `error`, `pong`.
+  - Atrás do nginx, `/api/ws` faz proxy com upgrade para `/ws` na API.
+- **Chat estilo xat.com** por rádio: avatares com iniciais/cor, nomes com
+  cor por cargo (admin, dono, moderador, locutor, ouvinte, convidado),
+  seletor de emojis, menções `@nome` com destaque, histórico recente,
+  lista de presença e mensagens de sistema configuráveis (locutor entrou
+  no ar, pedido a tocar, cada música). **Moderação** no painel: apagar
+  mensagens, silenciar temporariamente, banir por conta/IP (expulsa a
+  ligação e impede reentrar), filtro de palavras por rádio, anti-spam
+  (flood, links, maiúsculas), moderadores atribuídos pelo dono (por email
+  de conta registada) e retenção do histórico configurável.
+- **Pedidos musicais:** o ouvinte pesquisa na biblioteca pública da rádio e
+  pede com dedicatória. Regras no servidor por rádio: ligar/desligar,
+  exigir registo, cooldown, máximo por hora e bloqueio de faixa
+  tocada/pedida recentemente. Estados: `pending → queued → playing →
+  played` (ou `rejected`/`expired`). Em AutoDJ o pedido entra logo na
+  fila; com locutor ao vivo fica pendente para aceitar/recusar no painel.
+  - **Mecanismo no Liquidsoap:** fila `request.queue(id="pedidos")` com
+    prioridade sobre a rotação; a API empurra pedidos aceites pelo
+    servidor telnet local do Liquidsoap (`pedidos.push annotate:…`,
+    só `127.0.0.1`, porta `REQUEST_TELNET_BASE_PORT` + índice da rádio —
+    nunca expor publicamente), por isso tocam a seguir à música atual sem
+    reiniciar o AutoDJ nem derrubar ouvintes. Fallback: pedidos em fila
+    vão à frente da `playlist.m3u` no provisionamento (pós-reinício). O
+    `annotate` leva `sr_request_id`, por isso o webhook de metadados marca
+    o pedido como a tocar/tocado e anuncia no chat:
+    "🎵 Pedido de Maria: Artista — Título".
+- **Página pública PWA:** manifest por rádio
+  (`/public/radios/:slug/manifest.webmanifest`, nome/cores/logo da rádio),
+  service worker com shell offline (nunca faz cache do stream nem da API),
+  Media Session (capa/artista/título nos controlos e ecrã de bloqueio),
+  player + chat lado a lado em desktop e empilhado no telemóvel, e
+  histórico das últimas músicas.
 
 ## Como correr
 
@@ -181,8 +230,18 @@ docker-compose.yml
 | PATCH/DELETE | `/radios/:id/djs/:djId` | Editar (ativo/horários) / apagar locutor |
 | POST | `/radios/:id/djs/:djId/reset-password` | Repor password do locutor |
 | POST | `/internal/dj-auth` | Autenticação harbor Liquidsoap → API (token interno) |
-| POST | `/public/radios/:slug/requests` | Pedido musical |
-| GET/POST | `/public/radios/:slug/chat` | Chat da rádio |
+| GET | `/public/radios/:slug/library?q=` | Pesquisa pública na biblioteca |
+| GET/POST | `/public/radios/:slug/requests` | Fila de pedidos / pedir música |
+| GET/POST | `/public/radios/:slug/chat` | Histórico+presença / enviar (fallback HTTP) |
+| GET | `/public/radios/:slug/manifest.webmanifest` | Manifest PWA da rádio |
+| WS | `/ws?slug=&name=&token=` | Tempo real: chat, presença, now-playing, pedidos |
+| GET | `/radios/:id/requests` | Pedidos no painel (dono/admin/moderador) |
+| POST | `/radios/:id/requests/:requestId/accept·reject` | Aceitar/recusar pedido |
+| GET | `/radios/:id/chat` | Moderação: mensagens, presença, sanções, definições |
+| DELETE | `/radios/:id/chat/messages/:messageId` | Apagar mensagem (moderação) |
+| POST/DELETE | `/radios/:id/chat/sanctions[/:sanctionId]` | Silenciar/banir e levantar |
+| POST/DELETE | `/radios/:id/chat/moderators[/:userId]` | Atribuir/remover moderador (dono/admin) |
+| PATCH | `/radios/:id/settings` | Definições de chat/pedidos da rádio (dono/admin) |
 
 ## Testes e validação
 
@@ -200,8 +259,12 @@ npm run build       # build da API e do frontend
 - **Fase 2 — Painel multi-rádio:** ✅ biblioteca com upload/tags/capas e
   duplicados, playlists/rotação com jingles, locutores com horários e
   histórico (validar a stack numa máquina com Docker)
-- **Fase 3 — Página pública + player:** tempo real (WebSocket), histórico, PWA
-- **Fase 4 — Chat + pedidos:** salas estilo xat.com com moderação, fila de pedidos
+- **Fase 3 — Página pública + player:** ✅ tempo real (WebSocket com salas
+  por rádio, presença e reconexão), histórico, PWA por rádio + Media Session
+- **Fase 4 — Chat + pedidos:** ✅ sala estilo xat.com com cargos, emojis,
+  menções e moderação (apagar/silenciar/banir/filtro/anti-spam); pedidos
+  com regras no servidor, fila em tempo real e encaixe no AutoDJ via
+  `request.queue` + telnet local do Liquidsoap (validar com Docker)
 - **Fase 5 — Estatísticas e polimento:** relatórios, alertas, backups, segurança
 - **Fase 6 — Comercial:** planos pagos, faturação, revendedores, domínios próprios
 
