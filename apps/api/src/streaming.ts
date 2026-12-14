@@ -175,7 +175,7 @@ autodj = playlist(
   reload_mode="watch",
   "${liqEscape(opts.playlistFile)}"
 )
-autodj = crossfade(start_next=2.0, fade_out=2.0, fade_in=1.0, autodj)
+autodj = crossfade(duration=2.0, fade_out=2.0, fade_in=1.0, autodj)
 autodj = normalize(target=-14.0, autodj)
 
 # --- Pedidos musicais: fila com prioridade sobre a rotação ---
