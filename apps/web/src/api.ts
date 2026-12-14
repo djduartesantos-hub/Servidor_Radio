@@ -1,4 +1,4 @@
-import type { NowPlaying, Radio, User } from '@servidor-radio/shared';
+import type { NowPlaying, Radio, RadioStreamStatus, User } from '@servidor-radio/shared';
 
 const BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}` : '/api';
 
@@ -27,6 +27,13 @@ export const api = {
   radios: () => request<{ radios: Radio[] }>('/radios'),
   createRadio: (input: Record<string, unknown>) =>
     request<{ radio: Radio }>('/radios', { method: 'POST', body: JSON.stringify(input) }),
+  streamStatus: (id: string) => request<{ stream: RadioStreamStatus }>(`/radios/${id}/stream`),
+  streamAction: (id: string, action: 'start' | 'stop' | 'restart') =>
+    request<{ radio: Radio; stream: RadioStreamStatus }>(`/radios/${id}/stream/${action}`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  streamLogs: (id: string) => request<{ logs: string[] }>(`/radios/${id}/stream/logs?limit=50`),
   nowPlaying: (slug: string) => request<NowPlaying>(`/public/radios/${slug}/now-playing`),
   chat: (slug: string) =>
     request<{ messages: { id: string; authorName: string; body: string; createdAt: string }[] }>(

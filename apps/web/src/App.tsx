@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { NowPlaying, Radio, User } from '@servidor-radio/shared';
+import type { NowPlaying, Radio, RadioStreamStatus, User } from '@servidor-radio/shared';
 import { api } from './api';
 
 function useRoute() {
@@ -123,6 +123,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
                   <span>{radio.bitrateKbps} kbps</span>
                   <span>/{radio.slug}</span>
                 </div>
+                <StreamControls radio={radio} />
                 <button onClick={() => navigate(`/radio/${radio.slug}`)}>Abrir página pública →</button>
               </article>
             ))}
@@ -134,6 +135,82 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
           onError={setError}
         />
       </main>
+    </div>
+  );
+}
+
+const STREAM_LABEL: Record<RadioStreamStatus['state'], string> = {
+  running: '🟢 No ar',
+  starting: '🟡 A arrancar',
+  restarting: '🟡 A reiniciar',
+  stopped: '⚪ Parado',
+  error: '🔴 Erro',
+};
+
+function StreamControls({ radio }: { radio: Radio }) {
+  const [stream, setStream] = useState<RadioStreamStatus | null>(null);
+  const [logs, setLogs] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = () =>
+    api.streamStatus(radio.id).then((r) => setStream(r.stream)).catch(() => undefined);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(load, 10000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [radio.id]);
+
+  const act = async (action: 'start' | 'stop' | 'restart') => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.streamAction(radio.id, action);
+      setStream(res.stream);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro no controlo do stream');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleLogs = async () => {
+    if (logs) {
+      setLogs(null);
+      return;
+    }
+    const res = await api.streamLogs(radio.id).catch(() => ({ logs: [] as string[] }));
+    setLogs(res.logs);
+  };
+
+  if (!stream) return <p className="muted small">Stream: a verificar…</p>;
+  return (
+    <div className="stream-controls">
+      <p className="stream-state">
+        {STREAM_LABEL[stream.state]}
+        {stream.restartCount > 0 && <span className="muted"> · {stream.restartCount} reinício(s)</span>}
+      </p>
+      {stream.lastError && <p className="error small">{stream.lastError}</p>}
+      <div className="stream-buttons">
+        {stream.state === 'running' || stream.state === 'restarting' ? (
+          <button disabled={busy} onClick={() => void act('stop')}>⏹ Parar</button>
+        ) : (
+          <button disabled={busy} onClick={() => void act('start')}>▶ Arrancar</button>
+        )}
+        <button disabled={busy} onClick={() => void act('restart')}>↻ Reiniciar</button>
+        <button disabled={busy} onClick={() => void toggleLogs()}>{logs ? 'Esconder logs' : 'Logs'}</button>
+      </div>
+      {error && <p className="error small">{error}</p>}
+      {stream.harbor && (
+        <p className="muted small harbor-info">
+          Locutor ao vivo: {stream.harbor.host}:{stream.harbor.port ?? '—'}{stream.harbor.mount}
+          {' '}· user <code>{stream.harbor.user}</code> · password <code>{stream.harbor.password}</code>
+        </p>
+      )}
+      {logs && (
+        <pre className="stream-logs">{logs.length ? logs.join('\n') : 'Sem logs ainda.'}</pre>
+      )}
     </div>
   );
 }

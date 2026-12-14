@@ -174,3 +174,15 @@ label { display: block; font-size: 0.85rem; color: var(--muted); font-weight: 60
   .public-grid { grid-template-columns: 1fr; }
   .content { padding: 1.2rem; }
 }
+
+/* Controlos de streaming no cartão da rádio */
+.stream-controls { display: grid; gap: 0.45rem; margin: 0.6rem 0; }
+.stream-state { margin: 0; font-weight: 600; }
+.stream-buttons { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+.stream-buttons button { padding: 0.35rem 0.7rem; font-size: 0.85rem; }
+.harbor-info code { background: var(--surface-2); padding: 0.05rem 0.3rem; border-radius: 4px; }
+.stream-logs {
+  background: #0a0a0a; color: #b7f0c2; border-radius: 8px; padding: 0.7rem;
+  font-size: 0.72rem; line-height: 1.45; max-height: 220px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word; margin: 0;
+}
