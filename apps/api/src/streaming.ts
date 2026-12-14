@@ -124,13 +124,17 @@ def sr_notify(event, title, artist, dj, request_id) =
     "${liqEscape(hook.url)}"
   ))
 end
-def sr_dj_auth(user, password) =
-  let (status, _, body) = http.post(
+# Liquidsoap 2.x: auth recebe um registo {user, password, address};
+# http.post devolve o corpo (string com .status_code), não um tuplo;
+# string.contains pede o argumento rotulado substring=.
+def sr_dj_auth(params) =
+  user = params.user
+  body = http.post(
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
-    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("username", user), ("password", password)]),
+    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("username", user), ("password", params.password)]),
     "${liqEscape(djAuthUrl)}"
   )
-  let ok = status == 200 and string.contains(body, "\\"ok\\":true")
+  ok = body.status_code == 200 and string.contains(substring="\\"ok\\":true", body)
   if ok then sr_current_dj := user end
   ok
 end

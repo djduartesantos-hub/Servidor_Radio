@@ -479,6 +479,12 @@ describe('rotação do AutoDJ', () => {
     const script = await readFile(join(dataDir, 'radios', 'radio-fase2', 'autodj.liq'), 'utf8');
     expect(script).toContain('/internal/dj-auth');
     expect(script).toContain('auth=sr_dj_auth');
+    // Sintaxe Liquidsoap 2.x (Debian bookworm): auth recebe registo,
+    // http.post devolve corpo com .status_code, contains com substring=.
+    expect(script).toContain('def sr_dj_auth(params)');
+    expect(script).toContain('body.status_code == 200');
+    expect(script).toContain('string.contains(substring=');
+    expect(script).not.toContain('let (status, _, body)');
   });
 });
 
