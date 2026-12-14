@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Template base do Icecast. A API gera a configuração completa com um
+     mount por rádio (ver apps/api/src/streaming.ts: generateIcecastConfig).
+     Variáveis substituídas a partir do ambiente no arranque do contentor. -->
+<icecast>
+  <location>Servidor_Radio</location>
+  <admin>admin@${ICECAST_HOSTNAME}</admin>
+  <limits>
+    <clients>${ICECAST_MAX_CLIENTS}</clients>
+    <sources>32</sources>
+    <queue-size>524288</queue-size>
+    <burst-on-connect>1</burst-on-connect>
+    <burst-size>65536</burst-size>
+  </limits>
+  <authentication>
+    <source-password>${ICECAST_SOURCE_PASSWORD}</source-password>
+    <relay-password>${ICECAST_RELAY_PASSWORD}</relay-password>
+    <admin-user>admin</admin-user>
+    <admin-password>${ICECAST_ADMIN_PASSWORD}</admin-password>
+  </authentication>
+  <hostname>${ICECAST_HOSTNAME}</hostname>
+  <listen-socket>
+    <port>8000</port>
+  </listen-socket>
+  <!-- Exemplo de mount (gerado por rádio pela API):
+  <mount type="normal">
+    <mount-name>/radio-demo</mount-name>
+    <max-listeners>100</max-listeners>
+    <stream-name>Rádio Demo</stream-name>
+    <bitrate>128</bitrate>
+    <type>audio/mpeg</type>
+  </mount>
+  -->
+  <fileserve>1</fileserve>
+  <paths>
+    <basedir>/usr/share/icecast</basedir>
+    <logdir>/var/log/icecast</logdir>
+    <webroot>/usr/share/icecast/web</webroot>
+    <adminroot>/usr/share/icecast/admin</adminroot>
+  </paths>
+  <logging>
+    <accesslog>access.log</accesslog>
+    <errorlog>error.log</errorlog>
+    <loglevel>3</loglevel>
+  </logging>
+  <security>
+    <chroot>0</chroot>
+  </security>
+</icecast>

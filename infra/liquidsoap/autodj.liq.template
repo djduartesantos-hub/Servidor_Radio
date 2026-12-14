@@ -1,0 +1,40 @@
+#!/usr/bin/liquidsoap
+# Template do AutoDJ por rádio. A API gera o script final de cada rádio
+# (ver apps/api/src/streaming.ts: generateLiquidsoapScript) com slug, mount,
+# bitrate, porta harbor e passwords próprias.
+#
+# Cadeia: locutor ao vivo (harbor) > AutoDJ (playlist) > silêncio de segurança.
+# Quando o locutor liga, o AutoDJ sai; quando desliga, volta automaticamente.
+
+settings.log.level := 3
+settings.harbor.bind_addrs := ["0.0.0.0"]
+
+autodj = playlist(
+  mode="randomize",
+  reload_mode="watch",
+  "/media/{{SLUG}}/playlist.m3u"
+)
+autodj = crossfade(start_next=2.0, fade_out=2.0, fade_in=1.0, autodj)
+autodj = normalize(target=-14.0, autodj)
+
+live = input.harbor(
+  "{{SLUG}}",
+  port={{HARBOR_PORT}},
+  password="{{HARBOR_PASSWORD}}",
+  icy=true
+)
+
+radio = fallback(track_sensitive=false, [live, autodj, blank(duration=5.0)])
+radio = mksafe(radio)
+
+output.icecast(
+  %mp3(bitrate={{BITRATE_KBPS}}, samplerate=44100, stereo=true),
+  host="{{ICECAST_HOST}}",
+  port=8000,
+  password="{{ICECAST_SOURCE_PASSWORD}}",
+  mount="/{{SLUG}}",
+  name="{{RADIO_NAME}}",
+  description="{{RADIO_DESCRIPTION}}",
+  genre="Radio",
+  radio
+)
