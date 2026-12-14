@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { createHash, createHmac } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { Radio, RadioStreamStatus, StreamState } from '@servidor-radio/shared';
+import type { Radio, RadioStreamStatus, SongRequest, StreamState, Track } from '@servidor-radio/shared';
 import type { Config } from './config.js';
 import type { Store } from './store.js';
 import {
@@ -101,6 +102,43 @@ export interface MetadataEvent {
   /** Utilizador harbor autenticado (identifica o locutor e a sessão). */
   djUsername?: string | null;
   coverUrl?: string | null;
+  /** Pedido musical que começou a tocar (annotate sr_request_id). */
+  requestId?: string | null;
+}
+
+/** Empurra um pedido para a fila do Liquidsoap (telnet local). */
+export interface RequestPusher {
+  push(port: number, uri: string): Promise<void>;
+}
+
+/**
+ * Pusher real: liga ao servidor telnet do Liquidsoap (só 127.0.0.1) e
+ * envia `pedidos.push <uri>`. A resposta termina com uma linha END.
+ */
+export class TcpRequestPusher implements RequestPusher {
+  push(port: number, uri: string): Promise<void> {
+    return new Promise((resolvePromise, reject) => {
+      const socket = connect(port, '127.0.0.1');
+      let buffer = '';
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error('timeout a empurrar pedido para o Liquidsoap'));
+      }, 3000);
+      socket.on('connect', () => socket.write(`pedidos.push ${uri}\n`));
+      socket.on('data', (chunk) => {
+        buffer += chunk.toString('utf8');
+        if (/^END$/m.test(buffer)) {
+          clearTimeout(timer);
+          socket.end();
+          resolvePromise();
+        }
+      });
+      socket.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
 }
 
 /**
@@ -192,6 +230,10 @@ interface Runtime {
 
 export interface OrchestratorOptions {
   executor?: ProcessExecutor;
+  /** Empurrar pedidos para o Liquidsoap (injetável para testes). */
+  requestPusher?: RequestPusher;
+  /** Avisado quando ouvintes/título mudam no polling do Icecast. */
+  onNowPlayingChanged?: (radio: Radio) => void;
   scheduler?: Scheduler;
   /** Leitura do estado do Icecast (injetável para testes). */
   fetchIcecastStatus?: () => Promise<unknown>;
@@ -206,6 +248,8 @@ export class Orchestrator {
   private readonly executor: ProcessExecutor;
   private readonly scheduler: Scheduler;
   private readonly fetchStatus: () => Promise<unknown>;
+  private readonly requestPusher: RequestPusher;
+  private onNowPlayingChanged?: (radio: Radio) => void;
   private readonly log: Pick<Console, 'info' | 'warn' | 'error'>;
   private readonly dataDir: string;
   private runtimes = new Map<string, Runtime>();
@@ -226,6 +270,8 @@ export class Orchestrator {
     opts: OrchestratorOptions = {},
   ) {
     this.executor = opts.executor ?? new ChildProcessExecutor();
+    this.requestPusher = opts.requestPusher ?? new TcpRequestPusher();
+    this.onNowPlayingChanged = opts.onNowPlayingChanged;
     this.scheduler = opts.scheduler ?? realScheduler;
     this.log = opts.logger ?? console;
     this.dataDir = resolve(config.orchestrator.dataDir);
@@ -239,6 +285,11 @@ export class Orchestrator {
         if (!res.ok) throw new Error(`Icecast status HTTP ${res.status}`);
         return res.json();
       });
+  }
+
+  /** Liga o tempo real ao polling do Icecast (chamado pela API). */
+  setNowPlayingListener(cb: (radio: Radio) => void): void {
+    this.onNowPlayingChanged = cb;
   }
 
   /* ---------- caminhos e segredos derivados ---------- */
@@ -461,8 +512,18 @@ export class Orchestrator {
         seededRng(`${radio.slug}:biblioteca:${tracks.map((t) => t.id).join(',')}`),
       );
     }
+    // Pedidos aceites ainda em fila vão à frente da rotação: fallback para
+    // quando o AutoDJ (re)arranca e a fila telnet se perdeu.
+    const queued = (await this.store.listRequests(radio.id))
+      .filter((r) => r.status === 'queued' && r.trackId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const priority: { track: Track; requestId: string }[] = [];
+    for (const request of queued) {
+      const track = await this.store.findTrackById(request.trackId!);
+      if (track && track.radioId === radio.id) priority.push({ track, requestId: request.id });
+    }
     const playlistFile = join(dir, 'playlist.m3u');
-    await writeFile(playlistFile, generatePlaylist(queue, mediaDir), 'utf8');
+    await writeFile(playlistFile, generatePlaylist(queue, mediaDir, priority), 'utf8');
 
     const script = generateLiquidsoapScript(radio, {
       icecastHost: this.config.icecast.host,
@@ -470,6 +531,7 @@ export class Orchestrator {
       sourcePassword: this.config.icecast.sourcePassword,
       harborPort: radio.harborPort ?? this.config.orchestrator.harborBasePort,
       harborPassword: this.harborPassword(radio.slug),
+      requestTelnetPort: this.requestTelnetPort(radio),
       mediaDir,
       playlistFile,
       metadataWebhook: {
@@ -629,6 +691,41 @@ export class Orchestrator {
 
   /* ---------- estado, logs e metadados ---------- */
 
+  /** Porta telnet local da fila de pedidos desta rádio. */
+  requestTelnetPort(radio: Radio): number {
+    const offset = Math.max(
+      0,
+      (radio.harborPort ?? this.config.orchestrator.harborBasePort) -
+        this.config.orchestrator.harborBasePort,
+    );
+    return this.config.realtime.requestTelnetBasePort + offset;
+  }
+
+  /**
+   * Empurra um pedido aceite para a fila do Liquidsoap: toca a seguir à
+   * música atual. Devolve false se o AutoDJ não está a correr ou o push
+   * falhou — nesse caso o pedido fica 'queued' e entra à frente da
+   * playlist no próximo provisionamento (fallback sem derrubar ouvintes).
+   */
+  async pushRequest(radio: Radio, request: SongRequest, track: Track): Promise<boolean> {
+    if (!this.isOnAir(radio.id)) return false;
+    const annotate = (v: string) =>
+      v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/:/g, '\\:');
+    const path = join(this.radioDir(radio.slug), 'media', track.filePath);
+    const uri =
+      `annotate:title="${annotate(track.title)}",artist="${annotate(track.artist)}",` +
+      `sr_request_id="${request.id}":${path}`;
+    try {
+      await this.requestPusher.push(this.requestTelnetPort(radio), uri);
+      return true;
+    } catch (err) {
+      this.log.warn(
+        `[orquestrador] ${radio.slug}: push de pedido falhou (${err instanceof Error ? err.message : err}); fica em fila na playlist`,
+      );
+      return false;
+    }
+  }
+
   isOnAir(radioId: string): boolean {
     return this.runtimes.get(radioId)?.state === 'running';
   }
@@ -689,7 +786,10 @@ export class Orchestrator {
         patch.currentTitle = source.title;
         patch.currentArtist = source.artist;
       }
-      if (Object.keys(patch).length > 0) await this.store.updateRadio(radio.id, patch);
+      if (Object.keys(patch).length > 0) {
+        const updated = await this.store.updateRadio(radio.id, patch);
+        if (updated) this.onNowPlayingChanged?.(updated);
+      }
       if (titleChanged && source.title) {
         await this.store.addPlayHistory({
           radioId: radio.id,

@@ -90,6 +90,11 @@ export interface LiquidsoapOptions {
    * a cada música e quando o locutor liga/desliga (now-playing real).
    */
   metadataWebhook?: { url: string; token: string };
+  /**
+   * Porta telnet local do Liquidsoap para empurrar pedidos musicais
+   * (comando `pedidos.push <uri>`). Só 127.0.0.1: nunca exposta.
+   */
+  requestTelnetPort?: number;
 }
 
 const liqEscape = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -112,10 +117,10 @@ export function generateLiquidsoapScript(radio: Radio, opts: LiquidsoapOptions):
     ? `
 # --- Webhook interno: now-playing real + autenticação de locutores ---
 sr_current_dj = ref("")
-def sr_notify(event, title, artist, dj) =
+def sr_notify(event, title, artist, dj, request_id) =
   ignore(http.post(
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
-    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist), ("djUsername", dj)]),
+    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist), ("djUsername", dj), ("requestId", request_id)]),
     "${liqEscape(hook.url)}"
   ))
 end
@@ -134,12 +139,20 @@ end
   const harborCallbacks = hook
     ? `,
   auth=sr_dj_auth,
-  on_connect=fun (_) -> sr_notify("live-start", "", "", !sr_current_dj),
-  on_disconnect=fun () -> sr_notify("live-stop", "", "", !sr_current_dj)`
+  on_connect=fun (_) -> sr_notify("live-start", "", "", !sr_current_dj, ""),
+  on_disconnect=fun () -> sr_notify("live-stop", "", "", !sr_current_dj, "")`
     : '';
   const metadataHook = hook
     ? `
-radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"], ""), radio)
+radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"], "", m["sr_request_id"]), radio)
+`
+    : '';
+  const telnetDefs = opts.requestTelnetPort
+    ? `
+# Servidor de comandos local (fila de pedidos): só loopback, nunca público.
+settings.server.telnet := true
+settings.server.telnet.bind_addr := "127.0.0.1"
+settings.server.telnet.port := ${opts.requestTelnetPort}
 `
     : '';
 
@@ -149,7 +162,7 @@ radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"], ""
 
 settings.log.level := 3
 settings.harbor.bind_addrs := ["0.0.0.0"]
-${webhookDefs}
+${telnetDefs}${webhookDefs}
 # --- AutoDJ: fila de rotação gerada pela API (pesos, separação, jingles) ---
 # A ordem já vem calculada na playlist.m3u; o Liquidsoap toca-a em ciclo
 # e o reload_mode="watch" apanha filas novas sem reiniciar nem derrubar ouvintes.
@@ -160,6 +173,14 @@ autodj = playlist(
 )
 autodj = crossfade(start_next=2.0, fade_out=2.0, fade_in=1.0, autodj)
 autodj = normalize(target=-14.0, autodj)
+
+# --- Pedidos musicais: fila com prioridade sobre a rotação ---
+# A API empurra pedidos aceites com o comando telnet local
+# "pedidos.push annotate:...:<ficheiro>" e eles tocam a seguir à
+# música atual, sem reiniciar o AutoDJ nem derrubar ouvintes.
+pedidos = request.queue(id="pedidos")
+pedidos = normalize(target=-14.0, pedidos)
+autodj = fallback(track_sensitive=true, [pedidos, autodj])
 
 # --- Locutor ao vivo (harbor): tem prioridade sobre o AutoDJ ---
 live = input.harbor(
@@ -192,8 +213,22 @@ output.icecast(
  * Usa URIs annotate: para o Liquidsoap emitir artista/título certos
  * mesmo quando o ficheiro não tem tags.
  */
-export function generatePlaylist(tracks: Track[], mediaDir: string): string {
+export function generatePlaylist(
+  tracks: Track[],
+  mediaDir: string,
+  /** Pedidos em fila para tocar primeiro (fallback após reinício do AutoDJ). */
+  priority: { track: Track; requestId: string }[] = [],
+): string {
   const lines = ['#EXTM3U'];
+  for (const { track, requestId } of priority) {
+    const path = isAbsolute(track.filePath) ? track.filePath : join(mediaDir, track.filePath);
+    const annotate = (v: string) =>
+      v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/:/g, '\\:');
+    lines.push(`#EXTINF:${track.durationSeconds ?? -1},${track.artist} - ${track.title}`);
+    lines.push(
+      `annotate:title="${annotate(track.title)}",artist="${annotate(track.artist)}",sr_request_id="${requestId}":${path}`,
+    );
+  }
   for (const track of tracks) {
     const path = isAbsolute(track.filePath) ? track.filePath : join(mediaDir, track.filePath);
     const annotate = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/:/g, '\\:');
