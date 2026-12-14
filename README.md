@@ -7,7 +7,8 @@ Cada rádio/cliente tem o seu servidor de streaming, **AutoDJ**, **locutores
 ao vivo**, **pedidos musicais**, **chat estilo xat.com** e página pública com
 **player estilo Spotify** (capa, artista e título mesmo com locutor ao vivo).
 
-> Plano completo do produto: [`docs/PLANO.md`](docs/PLANO.md)
+> Plano completo do produto: [`docs/PLANO.md`](docs/PLANO.md) ·
+> Subir numa VPS: [`docs/GUIA-VPS.md`](docs/GUIA-VPS.md)
 
 ## Estado
 
@@ -201,6 +202,8 @@ serviço separado não muda o resto do sistema.
 
 ### Checklist de produção (VPS)
 
+Guia passo a passo completo: [`docs/GUIA-VPS.md`](docs/GUIA-VPS.md).
+
 - [ ] `.env` com segredos fortes e únicos (a API recusa valores por
       omissão em `NODE_ENV=production`): `JWT_SECRET`, `INTERNAL_TOKEN`,
       `ADMIN_PASSWORD`, passwords Icecast e `POSTGRES_PASSWORD`.
@@ -351,6 +354,7 @@ infra/
   liquidsoap/     template do AutoDJ por rádio
   docker/         Dockerfiles e nginx
 docs/PLANO.md     plano do produto e roadmap
+docs/GUIA-VPS.md  guia passo a passo para subir numa VPS
 docker-compose.yml
 ```
 
