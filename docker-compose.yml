@@ -63,9 +63,28 @@ services:
       WS_MAX_CONNECTIONS_PER_IP: ${WS_MAX_CONNECTIONS_PER_IP:-20}
       CHAT_MESSAGES_PER_MINUTE: ${CHAT_MESSAGES_PER_MINUTE:-20}
       REQUEST_TELNET_BASE_PORT: 18001
+      # Estatísticas, segurança e backups (Fase 5)
+      STATS_SAMPLE_INTERVAL_SECONDS: ${STATS_SAMPLE_INTERVAL_SECONDS:-60}
+      STATS_SAMPLE_RETENTION_DAYS: ${STATS_SAMPLE_RETENTION_DAYS:-90}
+      DISK_ALERT_PERCENT: ${DISK_ALERT_PERCENT:-85}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-20}
+      REGISTER_RATE_LIMIT_PER_HOUR: ${REGISTER_RATE_LIMIT_PER_HOUR:-10}
+      UPLOAD_RATE_LIMIT_PER_HOUR: ${UPLOAD_RATE_LIMIT_PER_HOUR:-60}
+      REQUEST_RATE_LIMIT_PER_MINUTE: ${REQUEST_RATE_LIMIT_PER_MINUTE:-30}
+      CHAT_RATE_LIMIT_PER_MINUTE: ${CHAT_RATE_LIMIT_PER_MINUTE:-60}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
+      BACKUP_DIR: /backups
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-0}
     volumes:
       # Configs geradas, playlists, logs e media das rádios
       - stream-data:/data
+      # Backups criados pela API (BACKUP_INTERVAL_HOURS > 0)
+      - backups:/backups
     ports:
       - "3333:3333"
       # Icecast (ouvintes)
@@ -87,6 +106,32 @@ services:
     depends_on:
       - api
 
+  # Backup agendado: pg_dump (mesma versão do Postgres) + pastas das
+  # rádios, com rotação. Arrancar com:
+  #   docker compose --profile backup up -d backup
+  backup:
+    image: postgres:16-alpine
+    profiles: ["backup"]
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: servidor_radio
+      PGUSER: radio
+      PGPASSWORD: ${POSTGRES_PASSWORD:-radio-dev-password}
+      BACKUP_DIR: /backups
+      STREAM_DATA_DIR: /data
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+    volumes:
+      - stream-data:/data:ro
+      - backups:/backups
+      - ./infra/backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   stream-data:
+  backups:

@@ -11,13 +11,14 @@ ao vivo**, **pedidos musicais**, **chat estilo xat.com** e página pública com
 
 ## Estado
 
-**Fases 0–4** — fundação, streaming com orquestrador (criar uma rádio
+**Fases 0–5** — fundação, streaming com orquestrador (criar uma rádio
 provisiona pasta/playlist/script e arranca o AutoDJ Liquidsoap ligado ao
 Icecast, com restart automático, logs e now-playing real), **biblioteca com
 upload**, **playlists/rotação com jingles**, **locutores com horários**,
 **tempo real por WebSocket**, **chat estilo xat.com com moderação**,
-**pedidos musicais integrados no AutoDJ** e **página pública PWA** com
-player estilo Spotify.
+**pedidos musicais integrados no AutoDJ**, **página pública PWA** com
+player estilo Spotify, **estatísticas com relatórios CSV**, **página de
+estado com alertas**, **segurança endurecida** e **backups com rotação**.
 
 ## Arquitetura
 
@@ -151,6 +152,75 @@ serviço separado não muda o resto do sistema.
   player + chat lado a lado em desktop e empilhado no telemóvel, e
   histórico das últimas músicas.
 
+## Estatísticas, estado, segurança e backups (Fase 5)
+
+- **Estatísticas** por rádio e globais (admin): ouvintes amostrados a cada
+  minuto a partir do Icecast (`STATS_SAMPLE_INTERVAL_SECONDS`, retenção
+  `STATS_SAMPLE_RETENTION_DAYS`), pico/média/horas ouvidas estimadas,
+  gráfico no painel (SVG próprio), músicas/artistas mais tocados, mais
+  pedidas, horas de locutor, pedidos aceites/recusados e crescimento da
+  biblioteca. Períodos 24h/7d/30d e **exportação CSV** do histórico de
+  reprodução (para relatórios de direitos de autor) e dos ouvintes.
+- **Página de estado** (admin): API, base de dados, Icecast, cada rádio
+  (processo, mount, ouvintes, disco vs quota), uptime, **alertas** (rádio
+  em erro/a reiniciar, disco acima de `DISK_ALERT_PERCENT`, BD/Icecast em
+  baixo) e registo de **eventos do sistema** (arranques, crashes, restarts,
+  backups). `GET /health` público continua mínimo; o detalhado é
+  `GET /admin/health` (alias `/health/detailed`), só admin.
+- **Segurança:** headers de segurança (CSP fechada na API, nosniff,
+  frame-ancestors, HSTS em produção), **CORS restrito** (`CORS_ORIGINS`;
+  em produção sem lista = só mesma origem), **rate limiting** global e por
+  rota sensível (login, registo, upload, pedidos, chat — `429` com
+  `Retry-After`), **bloqueio progressivo de login** por conta/IP
+  (`LOGIN_MAX_FAILURES`/`LOGIN_LOCKOUT_MINUTES`, sucesso repõe a contagem),
+  política de passwords (8+ com letras e números), sessões JWT curtas com
+  **rotação** (`POST /auth/refresh` revoga o token anterior) e **logout**
+  com revogação, erros sem detalhes internos e **recusa de arranque em
+  produção com segredos por omissão/fracos** (JWT, token interno, admin,
+  Icecast, password do Postgres). Contadores em memória: com várias
+  instâncias da API, passar rate-limit/revogação para Redis.
+- **Backups:** pasta datada com `database.sql` (pg_dump) + pastas das
+  rádios (media/capas/configs, sem logs) + `manifest.json`, com rotação
+  (`BACKUP_KEEP`). Manual: `npm run backup -w @servidor-radio/api`
+  (`-- --list`, `-- --restore <pasta> [--force]`). Automático: serviço
+  `backup` do Compose (`docker compose --profile backup up -d backup`,
+  pg_dump da mesma versão do Postgres) ou `BACKUP_INTERVAL_HOURS > 0` na API.
+
+### Restauro de um backup
+
+1. Para a API (e o serviço `backup`, se estiver a correr).
+2. Base de dados: `psql "$DATABASE_URL" < backups/backup-.../database.sql`
+   (numa base vazia/limpa; o dump é SQL simples sem owner).
+3. Pastas das rádios:
+   `npm run backup -w @servidor-radio/api -- --restore backups/backup-... --force`
+   (ou copia `radios/` do backup para `STREAM_DATA_DIR/radios/`).
+4. Arranca a stack e confirma na página de estado: rádios no ar, mounts
+   e ouvintes. Testa um restauro antes de precisares dele a sério.
+
+### Checklist de produção (VPS)
+
+- [ ] `.env` com segredos fortes e únicos (a API recusa valores por
+      omissão em `NODE_ENV=production`): `JWT_SECRET`, `INTERNAL_TOKEN`,
+      `ADMIN_PASSWORD`, passwords Icecast e `POSTGRES_PASSWORD`.
+- [ ] `SEED_DEMO=false` depois de testares a rádio demo; troca a password
+      do admin e limita quem tem papel `admin`.
+- [ ] HTTPS com reverse proxy (Caddy/nginx/Traefik) à frente do painel e
+      da API; `TRUST_PROXY=true` só atrás desse proxy; descomenta o HSTS
+      no `infra/docker/nginx.conf`; `CORS_ORIGINS` só se houver origens
+      externas legítimas.
+- [ ] Portas: expõe 80/443 (painel/API), 8000 (Icecast/ouvintes) e
+      8001–8020 (harbor dos locutores). **Não** exponhas Postgres (5432),
+      Redis (6379), API direta (3333) nem o telnet de pedidos (18001+,
+      só loopback). Firewall a fechar o resto.
+- [ ] `STREAM_PUBLIC_BASE_URL` e `HARBOR_PUBLIC_HOST` com o domínio real;
+      `ICECAST_HOSTNAME` idem.
+- [ ] Backups ligados (serviço `backup` ou `BACKUP_INTERVAL_HOURS`),
+      cópia fora da VPS e um restauro testado.
+- [ ] Limites revistos: quotas por cliente (ouvintes/bitrate/disco),
+      `ICECAST_MAX_CLIENTS`, rate limits e `DISK_ALERT_PERCENT`.
+- [ ] Atualizações: `npm audit` e imagens Docker em dia; monitoriza a
+      página de estado/alertas.
+
 ## Como correr
 
 ### Com Docker (recomendado)
@@ -242,6 +312,14 @@ docker-compose.yml
 | POST/DELETE | `/radios/:id/chat/sanctions[/:sanctionId]` | Silenciar/banir e levantar |
 | POST/DELETE | `/radios/:id/chat/moderators[/:userId]` | Atribuir/remover moderador (dono/admin) |
 | PATCH | `/radios/:id/settings` | Definições de chat/pedidos da rádio (dono/admin) |
+| POST | `/auth/refresh` · `/auth/logout` | Rotação/revogação de sessão |
+| GET | `/radios/:id/stats?period=24h\|7d\|30d` | Estatísticas da rádio (dono/admin) |
+| GET | `/stats/summary` | Resumo do dashboard (rádios do utilizador) |
+| GET | `/admin/stats` | Estatísticas globais (admin) |
+| GET | `/radios/:id/stats/export.csv?type=history\|listeners` | CSV histórico/ouvintes |
+| GET | `/admin/stats/export.csv` | CSV de todas as rádios (admin) |
+| GET | `/admin/health` · `/health/detailed` | Saúde detalhada + alertas (admin) |
+| GET | `/admin/events` · `/radios/:id/events` | Eventos do sistema |
 
 ## Testes e validação
 
@@ -265,7 +343,12 @@ npm run build       # build da API e do frontend
   menções e moderação (apagar/silenciar/banir/filtro/anti-spam); pedidos
   com regras no servidor, fila em tempo real e encaixe no AutoDJ via
   `request.queue` + telnet local do Liquidsoap (validar com Docker)
-- **Fase 5 — Estatísticas e polimento:** relatórios, alertas, backups, segurança
+- **Fase 5 — Estatísticas e polimento:** ✅ estatísticas por rádio/globais
+  com amostragem de ouvintes, gráficos e CSV (histórico para direitos de
+  autor), página de estado com alertas e eventos, segurança endurecida
+  (headers, CORS, rate limits, bloqueio de login, rotação de sessões,
+  segredos obrigatórios em produção) e backups com rotação/restauro
+  documentado (validar a stack numa máquina com Docker)
 - **Fase 6 — Comercial:** planos pagos, faturação, revendedores, domínios próprios
 
 ## Notas

@@ -134,8 +134,18 @@ tudo gerido num painel único, rápido e bonito.
   moderadores, retenção) e pedidos com regras no servidor integrados no
   AutoDJ (`request.queue` do Liquidsoap via telnet local, fallback na
   playlist) e anunciados no chat. Falta validar com Docker/Liquidsoap real.
-- **Fase 5 — Estatísticas e polimento:** relatórios, alertas, backups,
-  endurecimento de segurança, página de estado.
+- **Fase 5 — Estatísticas e polimento:** ✅ ouvintes amostrados do Icecast
+  com agregações 24h/7d/30d, pico/média/horas ouvidas, tops de músicas/
+  artistas/pedidos, horas de locutor, gráficos SVG no painel e CSV
+  (histórico para direitos de autor + ouvintes); página de estado (API,
+  BD, Icecast, rádios, disco, uptime) com alertas e eventos do sistema;
+  segurança (headers, CORS restrito, rate limits, bloqueio progressivo de
+  login, política de passwords, rotação/revogação de sessões, recusa de
+  segredos fracos em produção); backups pg_dump + pastas das rádios com
+  rotação, serviço no Compose e restauro documentado; polimento do painel
+  (estatísticas/estado, cartões 24h no dashboard, 404, foco visível,
+  skeletons, favicon/título por rádio). Falta validar com Docker/Postgres
+  real e subir na VPS.
 - **Fase 6 — Comercial (se quiseres vender):** planos pagos, faturação,
   revendedores, domínios próprios, apps móveis.
 
