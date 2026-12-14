@@ -233,4 +233,43 @@ describe('geradores de streaming', () => {
     expect(script).toContain('mount="/radio-sol"');
     expect(script).toContain('bitrate=192');
   });
+
+  it('script Liquidsoap usa só sintaxe 2.x (auditoria completa)', () => {
+    const script = generateLiquidsoapScript(radio, {
+      icecastHost: 'icecast',
+      icecastPort: 8000,
+      sourcePassword: 's',
+      harborPort: 8001,
+      harborPassword: 'dj-secret',
+      mediaDir: '/media/radio-sol',
+      playlistFile: '/media/radio-sol/playlist.m3u',
+      metadataWebhook: { url: 'http://localhost:3333/internal/metadata', token: 't' },
+      requestTelnetPort: 1234,
+    });
+    // Settings 2.x: .set(), nunca :=
+    expect(script).toContain('settings.log.level.set(3)');
+    expect(script).toContain('settings.harbor.bind_addrs.set(["0.0.0.0"])');
+    expect(script).toContain('settings.server.telnet.set(true)');
+    expect(script).toContain('settings.server.telnet.bind_addr.set("127.0.0.1")');
+    expect(script).toContain('settings.server.telnet.port.set(1234)');
+    expect(script).not.toMatch(/settings\.[a-z._]+ :=/);
+    // Auth/http/string na forma 2.x
+    expect(script).toContain('def sr_dj_auth(params)');
+    expect(script).toContain('body.status_code == 200');
+    expect(script).toContain('string.contains(substring=');
+    // Operadores e parâmetros 2.x
+    expect(script).toContain('playlist(');
+    expect(script).toContain('mode="normal"');
+    expect(script).toContain('reload_mode="watch"');
+    expect(script).toContain('crossfade(duration=2.0, fade_out=2.0, fade_in=1.0, autodj)');
+    expect(script).not.toContain('start_next');
+    expect(script).toContain('normalize(target=-14.0, autodj)');
+    expect(script).toContain('request.queue(id="pedidos")');
+    expect(script).toContain('fallback(track_sensitive=true, [pedidos, autodj])');
+    expect(script).toContain('fallback(track_sensitive=false, [live, autodj, blank(duration=5.0)])');
+    expect(script).toContain('mksafe(radio)');
+    expect(script).toContain('on_metadata(fun (m)');
+    expect(script).toContain('%mp3(bitrate=192, samplerate=44100, stereo=true)');
+    expect(script).toContain('genre="Radio"');
+  });
 });

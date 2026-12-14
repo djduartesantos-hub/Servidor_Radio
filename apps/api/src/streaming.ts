@@ -119,6 +119,7 @@ export function generateLiquidsoapScript(radio: Radio, opts: LiquidsoapOptions):
 sr_current_dj = ref("")
 def sr_notify(event, title, artist, dj, request_id) =
   ignore(http.post(
+    timeout=5.0,
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
     data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist), ("djUsername", dj), ("requestId", request_id)]),
     "${liqEscape(hook.url)}"
@@ -130,6 +131,7 @@ end
 def sr_dj_auth(params) =
   user = params.user
   body = http.post(
+    timeout=5.0,
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
     data=json_of([("slug", "${liqEscape(radio.slug)}"), ("username", user), ("password", params.password)]),
     "${liqEscape(djAuthUrl)}"
