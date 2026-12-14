@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { NowPlaying, Radio, RadioStreamStatus, User } from '@servidor-radio/shared';
-import { api } from './api';
+import { api, resolveCoverUrl } from './api';
+import Library from './panel/Library';
+import Playlists from './panel/Playlists';
+import Djs from './panel/Djs';
 
 function useRoute() {
   const [path, setPath] = useState(window.location.pathname);
@@ -25,9 +28,13 @@ export default function App() {
 
 /* ---------------- Painel ---------------- */
 
+type PanelView = 'dashboard' | 'biblioteca' | 'playlists' | 'locutores';
+
 function Panel({ navigate }: { navigate: (to: string) => void }) {
   const [user, setUser] = useState<User | null>(null);
   const [radios, setRadios] = useState<Radio[]>([]);
+  const [view, setView] = useState<PanelView>('dashboard');
+  const [selectedRadioId, setSelectedRadioId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -36,6 +43,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
       const [{ user: me }, { radios: list }] = await Promise.all([api.me(), api.radios()]);
       setUser(me);
       setRadios(list);
+      setSelectedRadioId((prev) => prev ?? list[0]?.id ?? null);
     } catch {
       localStorage.removeItem('sr-token');
       setUser(null);
@@ -52,6 +60,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
   if (loading) return <div className="center-screen">A carregar…</div>;
   if (!user) return <Login onDone={load} />;
 
+  const selectedRadio = radios.find((r) => r.id === selectedRadioId) ?? radios[0] ?? null;
   const totalListeners = radios.reduce((sum, r) => sum + r.listeners, 0);
   const liveCount = radios.filter((r) => r.isLive).length;
 
@@ -62,10 +71,26 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
           <span className="brand-dot" /> Servidor_Radio
         </div>
         <nav>
-          <a className="active" href="#" onClick={(e) => e.preventDefault()}>▦ Dashboard</a>
-          <a href="#radios">◉ Rádios</a>
-          <a className="soon" href="#" onClick={(e) => e.preventDefault()}>♫ Biblioteca <em>em breve</em></a>
-          <a className="soon" href="#" onClick={(e) => e.preventDefault()}>☰ Grelha <em>em breve</em></a>
+          {(
+            [
+              ['dashboard', '▦ Dashboard'],
+              ['biblioteca', '♫ Biblioteca'],
+              ['playlists', '☰ Playlists'],
+              ['locutores', '🎙 Locutores'],
+            ] as [PanelView, string][]
+          ).map(([key, label]) => (
+            <a
+              key={key}
+              className={view === key ? 'active' : ''}
+              href="#"
+              onClick={(e) => {
+                e.preventDefault();
+                setView(key);
+              }}
+            >
+              {label}
+            </a>
+          ))}
           <a className="soon" href="#" onClick={(e) => e.preventDefault()}>✉ Pedidos <em>em breve</em></a>
           <a className="soon" href="#" onClick={(e) => e.preventDefault()}>💬 Chat <em>em breve</em></a>
           <a className="soon" href="#" onClick={(e) => e.preventDefault()}>📊 Estatísticas <em>em breve</em></a>
@@ -102,6 +127,32 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
 
         {error && <p className="error">{error}</p>}
 
+        {view !== 'dashboard' && radios.length > 0 && (
+          <label className="radio-selector">
+            Rádio
+            <select
+              value={selectedRadioId ?? ''}
+              onChange={(e) => setSelectedRadioId(e.target.value)}
+            >
+              {radios.map((radio) => (
+                <option key={radio.id} value={radio.id}>
+                  {radio.name} (/{radio.slug})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {view !== 'dashboard' && radios.length === 0 && (
+          <p className="muted">Cria primeiro uma rádio no Dashboard.</p>
+        )}
+        {view === 'biblioteca' && selectedRadio && <Library radio={selectedRadio} />}
+        {view === 'playlists' && selectedRadio && <Playlists radio={selectedRadio} />}
+        {view === 'locutores' && selectedRadio && (
+          <Djs radio={selectedRadio} onRadioChanged={load} />
+        )}
+
+        {view === 'dashboard' && (
+        <>
         <section id="radios">
           <h2>As tuas rádios</h2>
           {radios.length === 0 && <p className="muted">Ainda não tens rádios. Cria a primeira abaixo.</p>}
@@ -124,16 +175,31 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
                   <span>/{radio.slug}</span>
                 </div>
                 <StreamControls radio={radio} />
-                <button onClick={() => navigate(`/radio/${radio.slug}`)}>Abrir página pública →</button>
+                <div className="row-actions">
+                  <button
+                    onClick={() => {
+                      setSelectedRadioId(radio.id);
+                      setView('biblioteca');
+                    }}
+                  >
+                    ♫ Gerir
+                  </button>
+                  <button onClick={() => navigate(`/radio/${radio.slug}`)}>Página pública →</button>
+                </div>
               </article>
             ))}
           </div>
         </section>
 
         <CreateRadio
-          onCreated={(radio) => setRadios((prev) => [...prev, radio])}
+          onCreated={(radio) => {
+            setRadios((prev) => [...prev, radio]);
+            setSelectedRadioId(radio.id);
+          }}
           onError={setError}
         />
+        </>
+        )}
       </main>
     </div>
   );
@@ -359,7 +425,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
       <div className="public-grid">
         <section className="player-card">
           <div className="cover">
-            {now.coverUrl ? <img src={now.coverUrl} alt="Capa" /> : <span className="cover-fallback">🎵</span>}
+            {resolveCoverUrl(now.coverUrl) ? <img src={resolveCoverUrl(now.coverUrl)!} alt="Capa" /> : <span className="cover-fallback">🎵</span>}
           </div>
           <span className={now.isLive ? 'badge live' : 'badge autodj'}>
             {now.isLive ? `● AO VIVO${now.djName ? ` · ${now.djName}` : ''}` : 'AutoDJ'}
