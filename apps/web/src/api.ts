@@ -3,6 +3,9 @@ import type {
   ChatModerator,
   ChatPresenceEntry,
   ChatSanction,
+  HealthReport,
+  RadioStats,
+  StatsPeriod,
   DjSession,
   LibraryTrack,
   LibraryUsage,
@@ -76,6 +79,7 @@ export interface DjConnection {
 }
 
 export const api = {
+  logout: () => request('/auth/logout', { method: 'POST', body: '{}' }).catch(() => undefined),
   login: (email: string, password: string) =>
     request<{ token: string; user: User }>('/auth/login', {
       method: 'POST',
@@ -295,4 +299,30 @@ export const api = {
     ),
   deleteDj: (radioId: string, djId: string) =>
     request(`/radios/${radioId}/djs/${djId}`, { method: 'DELETE' }),
+  /* Estatísticas, relatórios e estado (Fase 5) */
+  radioStats: (radioId: string, period: StatsPeriod) =>
+    request<{ stats: RadioStats }>(`/radios/${radioId}/stats?period=${period}`),
+  statsSummary: (period: StatsPeriod) =>
+    request<{ stats: RadioStats }>(`/stats/summary?period=${period}`),
+  adminStats: (period: StatsPeriod) =>
+    request<{ stats: RadioStats; totals: { radios: number; users: number } }>(
+      `/admin/stats?period=${period}`,
+    ),
+  adminHealth: () => request<HealthReport>('/admin/health'),
+  /** Descarrega um CSV autenticado (relatórios). */
+  downloadCsv: async (path: string, filename: string) => {
+    const token = localStorage.getItem('sr-token');
+    const res = await fetch(`${BASE}${path}`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error(`Erro ${res.status} ao exportar CSV`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  },
+
 };

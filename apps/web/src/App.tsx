@@ -14,6 +14,9 @@ import Library from './panel/Library';
 import Playlists from './panel/Playlists';
 import Djs from './panel/Djs';
 import Community from './panel/Community';
+import Stats from './panel/Stats';
+import Status from './panel/Status';
+import type { RadioStats } from '@servidor-radio/shared';
 
 function useRoute() {
   const [path, setPath] = useState(window.location.pathname);
@@ -33,12 +36,32 @@ export default function App() {
   const { path, navigate } = useRoute();
   const radioMatch = path.match(/^\/radio\/([a-z0-9-]+)$/);
   if (radioMatch) return <PublicRadio slug={radioMatch[1]} navigate={navigate} />;
+  if (path !== '/' && path !== '/painel') {
+    return (
+      <div className="center-screen">
+        <div className="login-card">
+          <div className="brand big"><span className="brand-dot" /> Servidor_Radio</div>
+          <h1>404 — página não encontrada</h1>
+          <p className="muted">O endereço {path} não existe neste painel.</p>
+          <button className="primary" onClick={() => navigate('/')}>← Voltar ao painel</button>
+        </div>
+      </div>
+    );
+  }
   return <Panel navigate={navigate} />;
 }
 
 /* ---------------- Painel ---------------- */
 
-type PanelView = 'dashboard' | 'biblioteca' | 'playlists' | 'locutores' | 'pedidos' | 'chat';
+type PanelView =
+  | 'dashboard'
+  | 'biblioteca'
+  | 'playlists'
+  | 'locutores'
+  | 'pedidos'
+  | 'chat'
+  | 'estatisticas'
+  | 'estado';
 
 function Panel({ navigate }: { navigate: (to: string) => void }) {
   const [user, setUser] = useState<User | null>(null);
@@ -47,12 +70,14 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
   const [selectedRadioId, setSelectedRadioId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [summary, setSummary] = useState<RadioStats | null>(null);
 
   const load = async () => {
     try {
       const [{ user: me }, { radios: list }] = await Promise.all([api.me(), api.radios()]);
       setUser(me);
       setRadios(list);
+      api.statsSummary('24h').then((r) => setSummary(r.stats)).catch(() => undefined);
       setSelectedRadioId((prev) => prev ?? list[0]?.id ?? null);
     } catch {
       localStorage.removeItem('sr-token');
@@ -89,6 +114,8 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
               ['locutores', '🎙 Locutores'],
               ['pedidos', '✉ Pedidos'],
               ['chat', '💬 Chat'],
+              ['estatisticas', '📊 Estatísticas'],
+              ...(user.role === 'admin' ? [['estado', '🩺 Estado do servidor']] : []),
             ] as [PanelView, string][]
           ).map(([key, label]) => (
             <a
@@ -103,7 +130,6 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
               {label}
             </a>
           ))}
-          <a className="soon" href="#" onClick={(e) => e.preventDefault()}>📊 Estatísticas <em>em breve</em></a>
         </nav>
         <div className="sidebar-user">
           <strong>{user.name}</strong>
@@ -111,6 +137,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
           <button
             className="ghost"
             onClick={() => {
+              void api.logout();
               localStorage.removeItem('sr-token');
               setUser(null);
             }}
@@ -133,11 +160,27 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
           <div className="stat"><span>Em direto agora</span><strong>{liveCount}</strong></div>
           <div className="stat"><span>Ouvintes</span><strong>{totalListeners}</strong></div>
           <div className="stat"><span>Plano</span><strong>{user.maxRadios} rádio(s) · {user.maxBitrateKbps} kbps</strong></div>
+          {summary && (
+            <>
+              <div className="stat">
+                <span>Pico de ouvintes (24h)</span>
+                <strong>{summary.peakListeners}</strong>
+              </div>
+              <div className="stat">
+                <span>Horas ouvidas (24h)</span>
+                <strong>{String(summary.listeningHours).replace('.', ',')} h</strong>
+              </div>
+              <div className="stat">
+                <span>Músicas tocadas (24h)</span>
+                <strong>{summary.plays}</strong>
+              </div>
+            </>
+          )}
         </section>
 
         {error && <p className="error">{error}</p>}
 
-        {view !== 'dashboard' && radios.length > 0 && (
+        {view !== 'dashboard' && view !== 'estado' && radios.length > 0 && (
           <label className="radio-selector">
             Rádio
             <select
@@ -152,9 +195,13 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
             </select>
           </label>
         )}
-        {view !== 'dashboard' && radios.length === 0 && (
+        {view !== 'dashboard' && view !== 'estado' && radios.length === 0 && (
           <p className="muted">Cria primeiro uma rádio no Dashboard.</p>
         )}
+        {view === 'estatisticas' && (
+          <Stats radio={selectedRadio} isAdmin={user.role === 'admin'} />
+        )}
+        {view === 'estado' && user.role === 'admin' && <Status />}
         {view === 'biblioteca' && selectedRadio && <Library radio={selectedRadio} />}
         {view === 'playlists' && selectedRadio && <Playlists radio={selectedRadio} />}
         {view === 'locutores' && selectedRadio && (
@@ -313,12 +360,27 @@ function Login({ onDone }: { onDone: () => void }) {
       <form className="login-card" onSubmit={submit}>
         <div className="brand big"><span className="brand-dot" /> Servidor_Radio</div>
         <p className="muted">Painel multi-rádio — streaming, AutoDJ, locutores, chat e pedidos.</p>
-        <label>Email<input value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
+        <label>
+          Email
+          <input
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+        </label>
         <label>
           Palavra-passe
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
         </label>
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <button className="primary" type="submit">Entrar</button>
         <p className="muted small">Demo local: admin@exemplo.pt com a ADMIN_PASSWORD do .env.</p>
       </form>
@@ -451,6 +513,15 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
     document.title = `${now.title ?? now.radio.name} · ${now.radio.name}`;
     const theme = document.querySelector('meta[name="theme-color"]');
     if (theme) theme.setAttribute('content', now.radio.accentColor);
+    if (now.radio.logoUrl) {
+      let icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (!icon) {
+        icon = document.createElement('link');
+        icon.rel = 'icon';
+        document.head.appendChild(icon);
+      }
+      icon.href = now.radio.logoUrl;
+    }
   }, [now]);
 
   // Histórico: atualiza quando a música muda.
