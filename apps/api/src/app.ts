@@ -5,6 +5,8 @@ import { BITRATE_OPTIONS, RESERVED_SLUGS, type NowPlaying, type Radio } from '@s
 import { hashPassword, signToken, verifyPassword, verifyToken, type TokenPayload } from './auth.js';
 import type { Config } from './config.js';
 import { publicUser, type Store, type UserRecord } from './store.js';
+import { applyMetadata, type Orchestrator } from './orchestrator.js';
+import { timingSafeEqual } from 'node:crypto';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -47,7 +49,11 @@ function fail(reply: FastifyReply, status: number, error: string) {
   return reply.code(status).send({ error });
 }
 
-export async function buildApp(config: Config, store: Store): Promise<FastifyInstance> {
+export async function buildApp(
+  config: Config,
+  store: Store,
+  orchestrator: Orchestrator | null = null,
+): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(cors, { origin: true });
 
@@ -71,6 +77,33 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
       config.jwtSecret,
       config.jwtExpiresInSeconds,
     );
+
+  // Sincroniza o streaming sem falhar o pedido se o orquestrador tiver um
+  // problema (a rádio fica criada; o estado vê-se em /radios/:id/stream).
+  const syncStream = async (radio: Radio) => {
+    if (!orchestrator) return;
+    try {
+      await orchestrator.syncRadio(radio);
+    } catch (err) {
+      console.error(`[api] orquestrador falhou para ${radio.slug}:`, err);
+    }
+  };
+
+  const streamStatus = (radio: Radio) =>
+    orchestrator
+      ? orchestrator.status(radio)
+      : {
+          radioId: radio.id,
+          slug: radio.slug,
+          state: 'stopped' as const,
+          pid: null,
+          startedAt: null,
+          restartCount: 0,
+          lastError: 'orquestrador desativado',
+          mount: radio.mount,
+          streamUrl: `${config.streamPublicBaseUrl}${radio.mount}`,
+          harbor: null,
+        };
 
   app.get('/health', async () => ({
     status: 'ok',
@@ -161,6 +194,8 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
       bitrateKbps: data.bitrateKbps,
       diskQuotaMb: data.diskQuotaMb,
       mount: `/${data.slug}`,
+      harborPort: null,
+      streamEnabled: true,
       isLive: false,
       liveDjName: null,
       currentTitle: null,
@@ -168,7 +203,9 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
       currentCoverUrl: null,
       listeners: 0,
     });
-    return reply.code(201).send({ radio });
+    await syncStream(radio);
+    const fresh = (await store.findRadioById(radio.id)) ?? radio;
+    return reply.code(201).send({ radio: fresh, stream: streamStatus(fresh) });
   });
 
   app.patch('/radios/:id', { preHandler: requireAuth }, async (req, reply) => {
@@ -178,10 +215,30 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
     const radio = await store.findRadioById(id);
     if (!radio) return fail(reply, 404, 'rádio não encontrada');
     if (!canManage(user, radio)) return fail(reply, 403, 'sem permissão');
-    const parsed = radioSchema.partial().omit({ slug: true }).safeParse(req.body);
+    const parsed = radioSchema
+      .partial()
+      .omit({ slug: true })
+      .extend({
+        status: z.enum(['active', 'suspended']).optional(),
+        streamEnabled: z.boolean().optional(),
+      })
+      .safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, parsed.error.issues[0]?.message ?? 'dados inválidos');
+    if (user.role !== 'admin') {
+      const merged = { ...radio, ...parsed.data };
+      if (merged.maxListeners > user.maxListenersPerRadio) {
+        return fail(reply, 403, `máximo de ${user.maxListenersPerRadio} ouvintes no teu plano`);
+      }
+      if (merged.bitrateKbps > user.maxBitrateKbps) {
+        return fail(reply, 403, `bitrate máximo do plano: ${user.maxBitrateKbps} kbps`);
+      }
+      if (merged.diskQuotaMb > user.maxDiskMb) {
+        return fail(reply, 403, `espaço máximo do plano: ${user.maxDiskMb} MB`);
+      }
+    }
     const updated = await store.updateRadio(id, parsed.data);
-    return { radio: updated };
+    if (updated) await syncStream(updated);
+    return { radio: updated, stream: updated ? streamStatus(updated) : null };
   });
 
   app.delete('/radios/:id', { preHandler: requireAuth }, async (req, reply) => {
@@ -192,6 +249,13 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
     if (!radio) return fail(reply, 404, 'rádio não encontrada');
     if (!canManage(user, radio)) return fail(reply, 403, 'sem permissão');
     await store.deleteRadio(id);
+    if (orchestrator) {
+      try {
+        await orchestrator.removeRadio(radio);
+      } catch (err) {
+        console.error(`[api] orquestrador falhou ao remover ${radio.slug}:`, err);
+      }
+    }
     return reply.code(204).send();
   });
 
@@ -217,6 +281,7 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
       listeners: radio.listeners,
       bitrateKbps: radio.bitrateKbps,
       streamUrl: `${config.streamPublicBaseUrl}${radio.mount}`,
+      onAir: orchestrator?.isOnAir(radio.id) ?? false,
     };
     return body;
   });
@@ -248,6 +313,7 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
       filePath: parsed.data.filePath,
       durationSeconds: parsed.data.durationSeconds ?? null,
     });
+    await syncStream(radio);
     return reply.code(201).send({ track });
   });
 
@@ -295,6 +361,87 @@ export async function buildApp(config: Config, store: Store): Promise<FastifyIns
       body: parsed.data.body,
     });
     return reply.code(201).send({ message });
+  });
+
+  // ---------- Controlo de streaming (dono/admin) ----------
+  const manageRadio = async (req: FastifyRequest, reply: FastifyReply) => {
+    const user = await currentUser(req);
+    if (!user) {
+      fail(reply, 401, 'não autenticado');
+      return null;
+    }
+    const { id } = req.params as { id: string };
+    const radio = await store.findRadioById(id);
+    if (!radio) {
+      fail(reply, 404, 'rádio não encontrada');
+      return null;
+    }
+    if (!canManage(user, radio)) {
+      fail(reply, 403, 'sem permissão');
+      return null;
+    }
+    return radio;
+  };
+
+  app.get('/radios/:id/stream', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    return { stream: streamStatus(radio) };
+  });
+
+  app.get('/radios/:id/stream/logs', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    const limit = Number((req.query as { limit?: string }).limit ?? 100) || 100;
+    return { logs: orchestrator?.logs(radio.id, limit) ?? [] };
+  });
+
+  for (const action of ['start', 'stop', 'restart'] as const) {
+    app.post(`/radios/:id/stream/${action}`, { preHandler: requireAuth }, async (req, reply) => {
+      const radio = await manageRadio(req, reply);
+      if (!radio) return reply;
+      if (!orchestrator) return fail(reply, 503, 'orquestrador desativado');
+      try {
+        if (action === 'restart') await orchestrator.restartRadio(radio);
+        else await orchestrator.setStreamEnabled(radio, action === 'start');
+      } catch (err) {
+        console.error(`[api] stream ${action} falhou para ${radio.slug}:`, err);
+        return fail(reply, 500, 'falha no orquestrador de streaming');
+      }
+      const fresh = (await store.findRadioById(radio.id)) ?? radio;
+      return { radio: fresh, stream: streamStatus(fresh) };
+    });
+  }
+
+  app.get('/public/radios/:slug/history', async (req, reply) => {
+    const { slug } = req.params as { slug: string };
+    const radio = await store.findRadioBySlug(slug);
+    if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
+    return { history: await store.listPlayHistory(radio.id, 20) };
+  });
+
+  // ---------- Webhook interno de metadados (Liquidsoap -> API) ----------
+  app.post('/internal/metadata', async (req, reply) => {
+    const token = req.headers['x-internal-token'];
+    const expected = Buffer.from(config.orchestrator.internalToken);
+    const given = Buffer.from(typeof token === 'string' ? token : '');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      return fail(reply, 401, 'token interno inválido');
+    }
+    const parsed = z
+      .object({
+        slug: z.string().min(1).max(60),
+        event: z.enum(['metadata', 'live-start', 'live-stop']),
+        title: z.string().max(300).nullable().optional(),
+        artist: z.string().max(300).nullable().optional(),
+        djName: z.string().max(80).nullable().optional(),
+        coverUrl: z.string().url().nullable().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'dados inválidos');
+    const radio = await applyMetadata(store, parsed.data.slug, parsed.data);
+    if (!radio) return fail(reply, 404, 'rádio não encontrada');
+    return { ok: true };
   });
 
   return app;

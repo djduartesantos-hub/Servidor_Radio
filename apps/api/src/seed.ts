@@ -31,6 +31,8 @@ export async function seed(config: Config, store: Store): Promise<void> {
       bitrateKbps: 128,
       diskQuotaMb: 1024,
       mount: '/radio-demo',
+      harborPort: null,
+      streamEnabled: true,
       isLive: false,
       liveDjName: null,
       currentTitle: 'Bem-vindo ao Servidor_Radio',
