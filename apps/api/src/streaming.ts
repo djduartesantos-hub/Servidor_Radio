@@ -116,11 +116,13 @@ export function generateLiquidsoapScript(radio: Radio, opts: LiquidsoapOptions):
   const webhookDefs = hook
     ? `
 # --- Webhook interno: now-playing real + autenticação de locutores ---
+# json.stringify de um registo {..} gera objeto JSON; uma lista
+# associativa [(k,v)] seria exportada como lista na 2.x, não objeto.
 sr_current_dj = ref("")
 def sr_notify(event, title, artist, dj, request_id) =
   ignore(http.post(
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
-    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist), ("djUsername", dj), ("requestId", request_id)]),
+    data=json.stringify({slug="${liqEscape(radio.slug)}", event=event, title=title, artist=artist, djUsername=dj, requestId=request_id}),
     "${liqEscape(hook.url)}"
   ))
 end
@@ -131,7 +133,7 @@ def sr_dj_auth(params) =
   user = params.user
   body = http.post(
     headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
-    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("username", user), ("password", params.password)]),
+    data=json.stringify({slug="${liqEscape(radio.slug)}", username=user, password=params.password}),
     "${liqEscape(djAuthUrl)}"
   )
   ok = body.status_code == 200 and string.contains(substring="\\"ok\\":true", body)
@@ -198,8 +200,11 @@ live = input.harbor(
 radio = fallback(track_sensitive=false, [live, autodj, blank(duration=5.0)])
 radio = mksafe(radio)
 ${metadataHook}
+# id="saida": comando telnet local "saida.skip" salta a música atual
+# (comando de skip da fonte de saída, documentado no Liquidsoap 2.x).
 output.icecast(
   %mp3(bitrate=${radio.bitrateKbps}, samplerate=44100, stereo=true),
+  id="saida",
   host="${liqEscape(opts.icecastHost)}",
   port=${opts.icecastPort},
   password="${liqEscape(opts.sourcePassword)}",

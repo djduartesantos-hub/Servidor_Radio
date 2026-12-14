@@ -10,6 +10,7 @@ import {
   Orchestrator,
   type ProcessExecutor,
   type ProcessHandle,
+  type RequestPusher,
   type Scheduler,
 } from '../src/orchestrator.js';
 import { MemoryStore } from '../src/store.js';
@@ -94,6 +95,7 @@ let store: MemoryStore;
 let executor: FakeExecutor;
 let scheduler: ManualScheduler;
 let orchestrator: Orchestrator;
+let pusher: { pushes: { port: number; uri: string }[]; commands: { port: number; command: string }[] } & RequestPusher;
 let dataDir: string;
 let icecastPayload: unknown = { icestats: { source: [] } };
 let icecastFails = false;
@@ -148,9 +150,20 @@ beforeEach(async () => {
   scheduler = new ManualScheduler();
   icecastPayload = { icestats: { source: [] } };
   icecastFails = false;
+  pusher = {
+    pushes: [],
+    commands: [],
+    async push(port: number, uri: string) {
+      this.pushes.push({ port, uri });
+    },
+    async command(port: number, command: string) {
+      this.commands.push({ port, command });
+    },
+  };
   orchestrator = new Orchestrator(config, store, {
     executor,
     scheduler,
+    requestPusher: pusher,
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
     fetchIcecastStatus: async () => {
       if (icecastFails) throw new Error('icecast em baixo');
@@ -447,6 +460,44 @@ describe('API de controlo e webhook', () => {
       headers: { authorization: `Bearer ${adminToken}` },
     });
     expect(JSON.parse(logs.body).logs.length).toBeGreaterThan(0);
+
+    // Skip com AutoDJ a correr: comando telnet saida.skip; estranho não pode.
+    const skipped = await app.inject({
+      method: 'POST',
+      url: `/radios/${radio.id}/stream/skip`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    expect(skipped.statusCode).toBe(200);
+    expect(pusher.commands).toEqual([{ port: 18001, command: 'saida.skip' }]);
+    const forbiddenSkip = await app.inject({
+      method: 'POST',
+      url: `/radios/${radio.id}/stream/skip`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {},
+    });
+    expect(forbiddenSkip.statusCode).toBe(403);
+    // Skip com AutoDJ parado: 409 claro.
+    await app.inject({
+      method: 'POST',
+      url: `/radios/${radio.id}/stream/stop`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    const skipStopped = await app.inject({
+      method: 'POST',
+      url: `/radios/${radio.id}/stream/skip`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    expect(skipStopped.statusCode).toBe(409);
+    // Repõe o AutoDJ para o resto do teste (webhook/now-playing).
+    await app.inject({
+      method: 'POST',
+      url: `/radios/${radio.id}/stream/start`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
 
     // Webhook sem token / token errado: recusado.
     const badHook = await app.inject({

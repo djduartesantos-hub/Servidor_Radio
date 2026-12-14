@@ -19,6 +19,7 @@ import Status from './panel/Status';
 import Commercial from './panel/Commercial';
 import { Domains, Schedule } from './panel/ScheduleDomains';
 import PrivateMessages from './panel/PrivateMessages';
+import RadioSettings from './panel/RadioSettings';
 import type { RadioStats } from '@servidor-radio/shared';
 
 function useRoute() {
@@ -68,7 +69,8 @@ type PanelView =
   | 'comercial'
   | 'grelha'
   | 'dominios'
-  | 'mensagens';
+  | 'mensagens'
+  | 'configuracao';
 
 function Panel({ navigate }: { navigate: (to: string) => void }) {
   const [user, setUser] = useState<User | null>(null);
@@ -125,6 +127,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
               ['grelha', '🗓️ Grelha'],
               ['dominios', '🌐 Domínios'],
               ['mensagens', '✉️ Mensagens'],
+              ['configuracao', '⚙️ Configuração'],
               ['comercial', '💳 Plano e faturas'],
               ...(user.role === 'admin' ? [['estado', '🩺 Estado do servidor']] : []),
             ] as [PanelView, string][]
@@ -217,6 +220,9 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
         {view === 'grelha' && selectedRadio && <Schedule radio={selectedRadio} />}
         {view === 'dominios' && selectedRadio && <Domains radio={selectedRadio} />}
         {view === 'mensagens' && selectedRadio && <PrivateMessages radio={selectedRadio} />}
+        {view === 'configuracao' && selectedRadio && (
+          <RadioSettings radio={selectedRadio} onRadioChanged={load} />
+        )}
         {view === 'biblioteca' && selectedRadio && <Library radio={selectedRadio} />}
         {view === 'playlists' && selectedRadio && <Playlists radio={selectedRadio} />}
         {view === 'locutores' && selectedRadio && (

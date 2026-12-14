@@ -38,8 +38,12 @@ class FakeExecutor implements ProcessExecutor {
 }
 class FakePusher implements RequestPusher {
   pushes: { port: number; uri: string }[] = [];
+  commands: { port: number; command: string }[] = [];
   async push(port: number, uri: string) {
     this.pushes.push({ port, uri });
+  }
+  async command(port: number, command: string) {
+    this.commands.push({ port, command });
   }
 }
 

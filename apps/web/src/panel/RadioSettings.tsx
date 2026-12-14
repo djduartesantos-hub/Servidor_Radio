@@ -1,0 +1,424 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BITRATE_OPTIONS, type Radio, type RadioStreamStatus } from '@servidor-radio/shared';
+import { api } from '../api';
+
+const TIMEZONES = [
+  'Europe/Lisbon',
+  'Atlantic/Azores',
+  'Atlantic/Madeira',
+  'Europe/London',
+  'Europe/Madrid',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Europe/Rome',
+  'Europe/Amsterdam',
+  'Europe/Brussels',
+  'Europe/Zurich',
+  'Europe/Vienna',
+  'Europe/Dublin',
+  'Europe/Stockholm',
+  'Europe/Warsaw',
+  'Europe/Athens',
+  'America/Sao_Paulo',
+  'Africa/Luanda',
+  'Africa/Maputo',
+  'UTC',
+];
+
+const STATE_LABEL: Record<RadioStreamStatus['state'], string> = {
+  stopped: '⏹ Parado',
+  starting: '🟡 A arrancar…',
+  running: '🟢 No ar',
+  restarting: '🟡 A reiniciar…',
+  error: '🔴 Erro',
+};
+
+interface FormState {
+  name: string;
+  description: string;
+  accentColor: string;
+  logoUrl: string;
+  maxListeners: number;
+  bitrateKbps: number;
+  timezone: string;
+  allowDjOutsideSchedule: boolean;
+  chatEnabled: boolean;
+  requestsEnabled: boolean;
+  requestsRequireAuth: boolean;
+  requestCooldownSeconds: number;
+  requestMaxPerHour: number;
+  chatAnnounceNowPlaying: boolean;
+  chatAnnounceRequests: boolean;
+  chatAllowLinks: boolean;
+}
+
+const formFromRadio = (radio: Radio): FormState => ({
+  name: radio.name,
+  description: radio.description,
+  accentColor: radio.accentColor,
+  logoUrl: radio.logoUrl ?? '',
+  maxListeners: radio.maxListeners,
+  bitrateKbps: radio.bitrateKbps,
+  timezone: radio.timezone,
+  allowDjOutsideSchedule: radio.allowDjOutsideSchedule,
+  chatEnabled: radio.settings.chatEnabled,
+  requestsEnabled: radio.settings.requestsEnabled,
+  requestsRequireAuth: radio.settings.requestsRequireAuth,
+  requestCooldownSeconds: radio.settings.requestCooldownSeconds,
+  requestMaxPerHour: radio.settings.requestMaxPerHour,
+  chatAnnounceNowPlaying: radio.settings.chatAnnounceNowPlaying,
+  chatAnnounceRequests: radio.settings.chatAnnounceRequests,
+  chatAllowLinks: radio.settings.chatAllowLinks,
+});
+
+export default function RadioSettings({
+  radio,
+  onRadioChanged,
+}: {
+  radio: Radio;
+  onRadioChanged: () => Promise<void>;
+}) {
+  const [form, setForm] = useState<FormState>(() => formFromRadio(radio));
+  const [stream, setStream] = useState<RadioStreamStatus | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [busyAction, setBusyAction] = useState('');
+
+  // Trocar de rádio no seletor repõe o formulário com os valores dela.
+  useEffect(() => {
+    setForm(formFromRadio(radio));
+    setError('');
+    setNotice('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [radio.id]);
+
+  const loadStream = useCallback(async () => {
+    try {
+      const res = await api.streamStatus(radio.id);
+      setStream(res.stream);
+    } catch {
+      setStream(null);
+    }
+  }, [radio.id]);
+
+  useEffect(() => {
+    void loadStream();
+  }, [loadStream]);
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.updateRadio(radio.id, {
+        name: form.name.trim(),
+        description: form.description,
+        accentColor: form.accentColor,
+        logoUrl: form.logoUrl.trim() ? form.logoUrl.trim() : null,
+        maxListeners: form.maxListeners,
+        bitrateKbps: form.bitrateKbps,
+        timezone: form.timezone,
+        allowDjOutsideSchedule: form.allowDjOutsideSchedule,
+        settings: {
+          chatEnabled: form.chatEnabled,
+          requestsEnabled: form.requestsEnabled,
+          requestsRequireAuth: form.requestsRequireAuth,
+          requestCooldownSeconds: form.requestCooldownSeconds,
+          requestMaxPerHour: form.requestMaxPerHour,
+          chatAnnounceNowPlaying: form.chatAnnounceNowPlaying,
+          chatAnnounceRequests: form.chatAnnounceRequests,
+          chatAllowLinks: form.chatAllowLinks,
+        },
+      });
+      setNotice('Configuração guardada. ✅');
+      await onRadioChanged();
+      await loadStream();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao guardar a configuração');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const streamControl = async (action: 'start' | 'stop' | 'restart' | 'skip') => {
+    setBusyAction(action);
+    setError('');
+    setNotice('');
+    try {
+      if (action === 'skip') {
+        const res = await api.streamSkip(radio.id);
+        setStream(res.stream);
+        setNotice('Música saltada. ⏭️');
+      } else {
+        const res = await api.streamAction(radio.id, action);
+        setStream(res.stream);
+        setNotice(
+          action === 'start'
+            ? 'AutoDJ a arrancar.'
+            : action === 'stop'
+              ? 'AutoDJ parado.'
+              : 'AutoDJ a reiniciar.',
+        );
+        await onRadioChanged();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro no controlo do AutoDJ');
+      await loadStream();
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const timezones = TIMEZONES.includes(form.timezone) ? TIMEZONES : [form.timezone, ...TIMEZONES];
+  const running = stream?.state === 'running';
+
+  return (
+    <section className="panel-card">
+      <h2>⚙️ Configuração — {radio.name}</h2>
+      {error && <p className="error">{error}</p>}
+      {notice && <p className="notice">{notice}</p>}
+
+      <form className="stack-form" onSubmit={save}>
+        <h3>Identidade</h3>
+        <div className="form-grid">
+          <label>
+            Nome da rádio
+            <input
+              value={form.name}
+              onChange={(e) => set('name', e.target.value)}
+              minLength={2}
+              maxLength={80}
+              required
+            />
+          </label>
+          <label>
+            Descrição
+            <input
+              value={form.description}
+              onChange={(e) => set('description', e.target.value)}
+              maxLength={300}
+            />
+          </label>
+          <label>
+            Cor de destaque
+            <input
+              type="color"
+              value={form.accentColor}
+              onChange={(e) => set('accentColor', e.target.value)}
+            />
+          </label>
+          <label>
+            Logo (URL)
+            <input
+              type="url"
+              value={form.logoUrl}
+              onChange={(e) => set('logoUrl', e.target.value)}
+              placeholder="https://…/logo.png"
+            />
+          </label>
+          <label>
+            Ouvintes máximos
+            <input
+              type="number"
+              min={1}
+              max={100000}
+              value={form.maxListeners}
+              onChange={(e) => set('maxListeners', Number(e.target.value))}
+              required
+            />
+          </label>
+          <label>
+            Bitrate
+            <select
+              value={form.bitrateKbps}
+              onChange={(e) => set('bitrateKbps', Number(e.target.value))}
+            >
+              {BITRATE_OPTIONS.map((kbps) => (
+                <option key={kbps} value={kbps}>
+                  {kbps} kbps
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Fuso horário
+            <select value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>
+              {timezones.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={form.allowDjOutsideSchedule}
+            onChange={(e) => set('allowDjOutsideSchedule', e.target.checked)}
+          />{' '}
+          Permitir locutores fora do horário definido
+        </label>
+        <p className="muted small">
+          Mudar nome ou bitrate reinicia só o AutoDJ desta rádio (os ouvintes reconectam);
+          os restantes campos aplicam-se sem interrupção.
+        </p>
+
+        <h3>Chat e pedidos</h3>
+        <div className="form-grid">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.chatEnabled}
+              onChange={(e) => set('chatEnabled', e.target.checked)}
+            />{' '}
+            Chat ativo
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.requestsEnabled}
+              onChange={(e) => set('requestsEnabled', e.target.checked)}
+            />{' '}
+            Pedidos musicais ativos
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.requestsRequireAuth}
+              onChange={(e) => set('requestsRequireAuth', e.target.checked)}
+            />{' '}
+            Pedidos só para utilizadores registados
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.chatAnnounceNowPlaying}
+              onChange={(e) => set('chatAnnounceNowPlaying', e.target.checked)}
+            />{' '}
+            Anunciar no chat cada música
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.chatAnnounceRequests}
+              onChange={(e) => set('chatAnnounceRequests', e.target.checked)}
+            />{' '}
+            Anunciar pedidos/locutor no chat
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.chatAllowLinks}
+              onChange={(e) => set('chatAllowLinks', e.target.checked)}
+            />{' '}
+            Permitir links no chat
+          </label>
+          <label>
+            Espera entre pedidos (segundos)
+            <input
+              type="number"
+              min={0}
+              max={86400}
+              value={form.requestCooldownSeconds}
+              onChange={(e) => set('requestCooldownSeconds', Number(e.target.value))}
+            />
+          </label>
+          <label>
+            Máx. pedidos por hora (0 = sem limite prático)
+            <input
+              type="number"
+              min={0}
+              max={1000}
+              value={form.requestMaxPerHour}
+              onChange={(e) => set('requestMaxPerHour', Number(e.target.value))}
+            />
+          </label>
+        </div>
+
+        <div className="row-actions">
+          <button className="primary" type="submit" disabled={saving}>
+            {saving ? 'A guardar…' : 'Guardar configuração'}
+          </button>
+        </div>
+      </form>
+
+      <h3>AutoDJ / stream</h3>
+      <div className="stream-controls">
+        <p className="stream-state">
+          {stream ? STATE_LABEL[stream.state] : 'Estado desconhecido'}
+          {stream?.lastError ? ` · ${stream.lastError}` : ''}
+          {radio.isLive ? ` · 🎙️ ${radio.liveDjName ?? 'Locutor'} ao vivo` : ''}
+          {radio.currentTitle
+            ? ` · ♫ ${radio.currentArtist ? `${radio.currentArtist} — ` : ''}${radio.currentTitle}`
+            : ''}
+        </p>
+        <div className="stream-buttons">
+          <button
+            type="button"
+            disabled={busyAction !== '' || running}
+            onClick={() => void streamControl('start')}
+          >
+            ▶ Arrancar
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== '' || stream?.state === 'stopped'}
+            onClick={() => void streamControl('stop')}
+          >
+            ⏹ Parar
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== ''}
+            onClick={() => void streamControl('restart')}
+          >
+            ↻ Reiniciar
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== '' || !running}
+            onClick={() => void streamControl('skip')}
+          >
+            ⏭ Saltar música
+          </button>
+          <button type="button" className="ghost" onClick={() => void loadStream()}>
+            Atualizar estado
+          </button>
+        </div>
+        <p className="muted small">
+          Saltar música avança para a próxima faixa da rotação/pedidos sem derrubar ouvintes.
+          Com locutor ao vivo, o skip não interrompe a emissão dele.
+        </p>
+      </div>
+
+      <h3>Informação</h3>
+      <p className="muted small harbor-info">
+        Slug: <code>{radio.slug}</code> · Mount: <code>{radio.mount}</code> · Ouvintes agora:{' '}
+        {radio.listeners}/{radio.maxListeners}
+        <br />
+        Página pública:{' '}
+        <a href={`/radio/${radio.slug}`} target="_blank" rel="noreferrer">
+          /radio/{radio.slug}
+        </a>
+        {stream?.streamUrl && (
+          <>
+            {' '}· Stream: <code>{stream.streamUrl}</code>
+          </>
+        )}
+        {stream?.harbor && (
+          <>
+            <br />
+            Locutor ao vivo: <code>{stream.harbor.host}:{stream.harbor.port ?? '—'}{stream.harbor.mount}</code>{' '}
+            · utilizador <code>{stream.harbor.user}</code> (contas de locutor na página Locutores)
+          </>
+        )}
+      </p>
+    </section>
+  );
+}

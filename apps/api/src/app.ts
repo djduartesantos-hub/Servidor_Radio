@@ -1489,6 +1489,20 @@ export async function buildApp(
     });
   }
 
+  app.post('/radios/:id/stream/skip', { preHandler: requireAuth }, async (req, reply) => {
+    const radio = await manageRadio(req, reply);
+    if (!radio) return reply;
+    if (!orchestrator) return fail(reply, 503, 'orquestrador desativado');
+    try {
+      const skipped = await orchestrator.skipTrack(radio);
+      if (!skipped) return fail(reply, 409, 'o AutoDJ não está a correr');
+    } catch (err) {
+      console.error(`[api] stream skip falhou para ${radio.slug}:`, err);
+      return fail(reply, 502, 'não foi possível saltar a música (Liquidsoap não respondeu)');
+    }
+    return { ok: true, stream: streamStatus(radio) };
+  });
+
 
   // ---------- Estatísticas, relatórios e estado (Fase 5) ----------
   const loadStats = async (radios: Radio[], periodValue: unknown) => {

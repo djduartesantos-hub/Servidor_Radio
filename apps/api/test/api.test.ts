@@ -271,6 +271,11 @@ describe('geradores de streaming', () => {
     expect(script).toContain('source.on_metadata(radio, fun (m)');
     expect(script).toContain('%mp3(bitrate=192, samplerate=44100, stereo=true)');
     expect(script).toContain('genre="Radio"');
+    // Webhooks: json.stringify de registo (objeto), nunca json_of (deprecated)
+    expect(script).toContain('data=json.stringify({slug=');
+    expect(script).not.toContain('json_of');
+    // Skip: saída com id para o comando telnet "saida.skip"
+    expect(script).toContain('id="saida"');
   });
 
   it('URL pública do stream atrás de proxy perde a porta interna', () => {

@@ -109,6 +109,11 @@ export const api = {
       body: '{}',
     }),
   streamLogs: (id: string) => request<{ logs: string[] }>(`/radios/${id}/stream/logs?limit=50`),
+  streamSkip: (id: string) =>
+    request<{ ok: boolean; stream: RadioStreamStatus }>(`/radios/${id}/stream/skip`, {
+      method: 'POST',
+      body: '{}',
+    }),
   nowPlaying: (slug: string) => request<NowPlaying>(`/public/radios/${slug}/now-playing`),
   chat: (slug: string) =>
     request<{ messages: ChatMessage[]; presence: ChatPresenceEntry[] }>(

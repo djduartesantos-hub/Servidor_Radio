@@ -110,6 +110,8 @@ export interface MetadataEvent {
 /** Empurra um pedido para a fila do Liquidsoap (telnet local). */
 export interface RequestPusher {
   push(port: number, uri: string): Promise<void>;
+  /** Envia um comando telnet genérico (ex.: "saida.skip"). */
+  command(port: number, command: string): Promise<void>;
 }
 
 /**
@@ -118,14 +120,22 @@ export interface RequestPusher {
  */
 export class TcpRequestPusher implements RequestPusher {
   push(port: number, uri: string): Promise<void> {
+    return this.send(port, `pedidos.push ${uri}`);
+  }
+
+  command(port: number, command: string): Promise<void> {
+    return this.send(port, command);
+  }
+
+  private send(port: number, line: string): Promise<void> {
     return new Promise((resolvePromise, reject) => {
       const socket = connect(port, '127.0.0.1');
       let buffer = '';
       const timer = setTimeout(() => {
         socket.destroy();
-        reject(new Error('timeout a empurrar pedido para o Liquidsoap'));
+        reject(new Error('timeout a falar com o Liquidsoap (telnet local)'));
       }, 3000);
-      socket.on('connect', () => socket.write(`pedidos.push ${uri}\n`));
+      socket.on('connect', () => socket.write(`${line}\n`));
       socket.on('data', (chunk) => {
         buffer += chunk.toString('utf8');
         if (/^END$/m.test(buffer)) {
@@ -849,6 +859,19 @@ export class Orchestrator {
       );
       return false;
     }
+  }
+
+  /**
+   * Salta a música atual do AutoDJ via telnet local ("saida.skip", o
+   * comando de skip da fonte de saída com id="saida" no script gerado).
+   * Devolve false se o AutoDJ não está a correr; lança se o telnet falhar.
+   * Com locutor ao vivo o skip não tem efeito útil sobre a emissão dele.
+   */
+  async skipTrack(radio: Radio): Promise<boolean> {
+    if (!this.isOnAir(radio.id)) return false;
+    await this.requestPusher.command(this.requestTelnetPort(radio), 'saida.skip');
+    this.pushLog(this.runtimes.get(radio.id)!, '[orquestrador] skip da música atual pedido no painel');
+    return true;
   }
 
   isOnAir(radioId: string): boolean {
