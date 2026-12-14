@@ -36,6 +36,9 @@ const sampler = new StatsSampler(config, store, {
   pollIcecast: orchestrator ? () => orchestrator.pollIcecastOnce() : undefined,
 });
 sampler.start();
+// Ciclo de faturação: trials, renovações, atrasos e suspensões.
+app.billing.start();
+void app.billing.tick().catch(() => undefined);
 void store
   .addSystemEvent({ kind: 'api.started', level: 'info', radioId: null, message: 'API iniciada' })
   .catch(() => undefined);
@@ -78,6 +81,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     console.log(`[api] ${signal}: a parar orquestrador e API…`);
     void (async () => {
       sampler.stop();
+      app.billing.stop();
       if (backupTimer) clearInterval(backupTimer);
       await orchestrator?.shutdown().catch(() => undefined);
       await app.close().catch(() => undefined);
