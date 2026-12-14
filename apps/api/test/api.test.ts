@@ -268,7 +268,7 @@ describe('geradores de streaming', () => {
     expect(script).toContain('fallback(track_sensitive=true, [pedidos, autodj])');
     expect(script).toContain('fallback(track_sensitive=false, [live, autodj, blank(duration=5.0)])');
     expect(script).toContain('mksafe(radio)');
-    expect(script).toContain('on_metadata(fun (m)');
+    expect(script).toContain('source.on_metadata(radio, fun (m)');
     expect(script).toContain('%mp3(bitrate=192, samplerate=44100, stereo=true)');
     expect(script).toContain('genre="Radio"');
   });

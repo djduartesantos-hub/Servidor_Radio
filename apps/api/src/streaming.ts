@@ -148,7 +148,7 @@ end
     : '';
   const metadataHook = hook
     ? `
-radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"], "", m["sr_request_id"]), radio)
+radio = source.on_metadata(radio, fun (m) -> sr_notify("metadata", m["title"], m["artist"], "", m["sr_request_id"]))
 `
     : '';
   const telnetDefs = opts.requestTelnetPort
