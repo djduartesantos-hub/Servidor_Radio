@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ChatMessage, Radio, SongRequest, Track, User } from '@servidor-radio/shared';
+import type { ChatMessage, PlayHistoryEntry, Radio, SongRequest, Track, User } from '@servidor-radio/shared';
 
 export interface UserRecord extends User {
   passwordHash: string;
@@ -22,6 +22,10 @@ export interface Store {
   createRequest(input: Omit<SongRequest, 'id' | 'createdAt'>): Promise<SongRequest>;
   listChat(radioId: string, limit: number): Promise<ChatMessage[]>;
   createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>): Promise<ChatMessage>;
+  /** Faixas da playlist predefinida da rádio (vazio = usar toda a biblioteca). */
+  listDefaultPlaylistTracks(radioId: string): Promise<Track[]>;
+  addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>): Promise<PlayHistoryEntry>;
+  listPlayHistory(radioId: string, limit: number): Promise<PlayHistoryEntry[]>;
 }
 
 const now = () => new Date().toISOString();
@@ -34,6 +38,7 @@ export class MemoryStore implements Store {
   private tracks: Track[] = [];
   private requests: SongRequest[] = [];
   private chat: ChatMessage[] = [];
+  private history: PlayHistoryEntry[] = [];
 
   async createUser(input: Omit<UserRecord, 'id' | 'createdAt'>) {
     const user: UserRecord = { ...input, id: randomUUID(), createdAt: now() };
@@ -93,6 +98,17 @@ export class MemoryStore implements Store {
     const msg: ChatMessage = { ...input, id: randomUUID(), createdAt: now() };
     this.chat.push(msg);
     return msg;
+  }
+  async listDefaultPlaylistTracks(_radioId: string) {
+    return [];
+  }
+  async addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>) {
+    const entry: PlayHistoryEntry = { ...input, id: randomUUID(), playedAt: now() };
+    this.history.push(entry);
+    return entry;
+  }
+  async listPlayHistory(radioId: string, limit: number) {
+    return this.history.filter((h) => h.radioId === radioId).slice(-limit).reverse();
   }
 }
 

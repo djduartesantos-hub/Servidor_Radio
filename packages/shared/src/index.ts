@@ -25,6 +25,10 @@ export interface Radio {
   bitrateKbps: number;
   diskQuotaMb: number;
   mount: string;
+  /** Porta harbor onde o locutor ao vivo liga (atribuída pelo orquestrador). */
+  harborPort: number | null;
+  /** Estado desejado do stream: false = parado manualmente pelo dono/admin. */
+  streamEnabled: boolean;
   isLive: boolean;
   liveDjName: string | null;
   currentTitle: string | null;
@@ -46,6 +50,36 @@ export interface NowPlaying {
   listeners: number;
   bitrateKbps: number;
   streamUrl: string;
+  /** true quando o processo AutoDJ da rádio está a correr. */
+  onAir: boolean;
+}
+
+export type StreamState = 'stopped' | 'starting' | 'running' | 'restarting' | 'error';
+
+/** Estado do processo de streaming (Liquidsoap) de uma rádio. */
+export interface RadioStreamStatus {
+  radioId: string;
+  slug: string;
+  state: StreamState;
+  pid: number | null;
+  startedAt: string | null;
+  restartCount: number;
+  lastError: string | null;
+  mount: string;
+  streamUrl: string;
+  /** Dados para o locutor ligar ao vivo (só para dono/admin). */
+  harbor: { host: string; port: number | null; mount: string; user: string; password: string } | null;
+}
+
+export interface PlayHistoryEntry {
+  id: string;
+  radioId: string;
+  title: string;
+  artist: string;
+  coverUrl: string | null;
+  wasLive: boolean;
+  djName: string | null;
+  playedAt: string;
 }
 
 export interface Track {

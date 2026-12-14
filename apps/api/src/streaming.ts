@@ -1,4 +1,5 @@
-import type { Radio } from '@servidor-radio/shared';
+import { isAbsolute, join } from 'node:path';
+import type { Radio, Track } from '@servidor-radio/shared';
 
 export interface IcecastOptions {
   hostname: string;
@@ -7,6 +8,11 @@ export interface IcecastOptions {
   adminPassword: string;
   relayPassword: string;
   maxClients: number;
+  /** Caminhos da instalação do Icecast (variam entre distros/imagens). */
+  baseDir?: string;
+  logDir?: string;
+  webRoot?: string;
+  adminRoot?: string;
 }
 
 const xmlEscape = (s: string) =>
@@ -14,8 +20,8 @@ const xmlEscape = (s: string) =>
 
 /** Gera a configuração do Icecast com um mount por rádio e limites por rádio. */
 export function generateIcecastConfig(radios: Radio[], opts: IcecastOptions): string {
-  const mounts = radios
-    .filter((r) => r.status === 'active')
+  const active = radios.filter((r) => r.status === 'active');
+  const mounts = active
     .map(
       (r) => `  <mount type="normal">
     <mount-name>${xmlEscape(r.mount)}</mount-name>
@@ -35,7 +41,7 @@ export function generateIcecastConfig(radios: Radio[], opts: IcecastOptions): st
   <admin>admin@${xmlEscape(opts.hostname)}</admin>
   <limits>
     <clients>${opts.maxClients}</clients>
-    <sources>${Math.max(radios.length * 2, 4)}</sources>
+    <sources>${Math.max(active.length * 2, 4)}</sources>
     <queue-size>524288</queue-size>
     <burst-on-connect>1</burst-on-connect>
     <burst-size>65536</burst-size>
@@ -53,10 +59,10 @@ export function generateIcecastConfig(radios: Radio[], opts: IcecastOptions): st
 ${mounts}
   <fileserve>1</fileserve>
   <paths>
-    <basedir>/usr/share/icecast</basedir>
-    <logdir>/var/log/icecast</logdir>
-    <webroot>/usr/share/icecast/web</webroot>
-    <adminroot>/usr/share/icecast/admin</adminroot>
+    <basedir>${xmlEscape(opts.baseDir ?? '/usr/share/icecast')}</basedir>
+    <logdir>${xmlEscape(opts.logDir ?? '/var/log/icecast')}</logdir>
+    <webroot>${xmlEscape(opts.webRoot ?? '/usr/share/icecast/web')}</webroot>
+    <adminroot>${xmlEscape(opts.adminRoot ?? '/usr/share/icecast/admin')}</adminroot>
   </paths>
   <logging>
     <accesslog>access.log</accesslog>
@@ -79,6 +85,11 @@ export interface LiquidsoapOptions {
   harborPassword: string;
   mediaDir: string;
   playlistFile: string;
+  /**
+   * Webhook interno de metadados: quando definido, o script avisa a API
+   * a cada música e quando o locutor liga/desliga (now-playing real).
+   */
+  metadataWebhook?: { url: string; token: string };
 }
 
 const liqEscape = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -87,14 +98,40 @@ const liqEscape = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
  * Script Liquidsoap de AutoDJ por rádio:
  * playlist em rotação, fallback de silêncio, e locutor ao vivo via harbor
  * com prioridade — quando o locutor liga, o AutoDJ sai; quando desliga, volta.
+ * Com metadataWebhook, reporta música atual e entrada/saída do locutor à API.
  */
 export function generateLiquidsoapScript(radio: Radio, opts: LiquidsoapOptions): string {
+  const hook = opts.metadataWebhook;
+  const webhookDefs = hook
+    ? `
+# --- Webhook interno: now-playing real na API ---
+def sr_notify(event, title, artist) =
+  ignore(http.post(
+    headers=[("Content-Type", "application/json"), ("x-internal-token", "${liqEscape(hook.token)}")],
+    data=json_of([("slug", "${liqEscape(radio.slug)}"), ("event", event), ("title", title), ("artist", artist)]),
+    "${liqEscape(hook.url)}"
+  ))
+end
+`
+    : '';
+  const harborCallbacks = hook
+    ? `,
+  on_connect=fun (_) -> sr_notify("live-start", "", ""),
+  on_disconnect=fun () -> sr_notify("live-stop", "", "")`
+    : '';
+  const metadataHook = hook
+    ? `
+radio = on_metadata(fun (m) -> sr_notify("metadata", m["title"], m["artist"]), radio)
+`
+    : '';
+
   return `#!/usr/bin/liquidsoap
 # AutoDJ da rádio "${liqEscape(radio.name)}" (${radio.slug}) — gerado pelo Servidor_Radio.
+# Contém passwords: ficheiro com permissões 600, nunca vai para o repositório.
 
 settings.log.level := 3
 settings.harbor.bind_addrs := ["0.0.0.0"]
-
+${webhookDefs}
 # --- AutoDJ: playlist gerada a partir da biblioteca da rádio ---
 autodj = playlist(
   mode="randomize",
@@ -109,13 +146,13 @@ live = input.harbor(
   "${liqEscape(radio.slug)}",
   port=${opts.harborPort},
   password="${liqEscape(opts.harborPassword)}",
-  icy=true
+  icy=true${harborCallbacks}
 )
 
 # --- Cadeia final: ao vivo > AutoDJ > silêncio de segurança ---
 radio = fallback(track_sensitive=false, [live, autodj, blank(duration=5.0)])
 radio = mksafe(radio)
-
+${metadataHook}
 output.icecast(
   %mp3(bitrate=${radio.bitrateKbps}, samplerate=44100, stereo=true),
   host="${liqEscape(opts.icecastHost)}",
@@ -128,4 +165,76 @@ output.icecast(
   radio
 )
 `;
+}
+
+/**
+ * Playlist .m3u do AutoDJ a partir das faixas da biblioteca.
+ * Usa URIs annotate: para o Liquidsoap emitir artista/título certos
+ * mesmo quando o ficheiro não tem tags.
+ */
+export function generatePlaylist(tracks: Track[], mediaDir: string): string {
+  const lines = ['#EXTM3U'];
+  for (const track of tracks) {
+    const path = isAbsolute(track.filePath) ? track.filePath : join(mediaDir, track.filePath);
+    const annotate = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/:/g, '\\:');
+    lines.push(`#EXTINF:${track.durationSeconds ?? -1},${track.artist} - ${track.title}`);
+    lines.push(
+      `annotate:title="${annotate(track.title)}",artist="${annotate(track.artist)}":${path}`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** Divide "Artista - Título" (formato típico do Icecast) nas duas partes. */
+export function parseStreamTitle(raw: string | null | undefined): {
+  artist: string | null;
+  title: string | null;
+} {
+  const text = (raw ?? '').trim();
+  if (!text) return { artist: null, title: null };
+  const idx = text.indexOf(' - ');
+  if (idx <= 0) return { artist: null, title: text };
+  return { artist: text.slice(0, idx).trim() || null, title: text.slice(idx + 3).trim() || null };
+}
+
+export interface IcecastSourceStatus {
+  mount: string;
+  listeners: number;
+  title: string | null;
+  artist: string | null;
+}
+
+/**
+ * Lê o JSON de /status-json.xsl do Icecast e devolve o estado por mount.
+ * Tolerante a formatos: source pode ser objeto ou lista; campos em falta
+ * resultam em valores neutros (nunca lança).
+ */
+export function parseIcecastStatus(payload: unknown): IcecastSourceStatus[] {
+  const root = payload as { icestats?: { source?: unknown } } | null;
+  const source = root?.icestats?.source;
+  const list = Array.isArray(source) ? source : source ? [source] : [];
+  const out: IcecastSourceStatus[] = [];
+  for (const item of list) {
+    const s = item as Record<string, unknown>;
+    const listenUrl = typeof s.listenurl === 'string' ? s.listenurl : '';
+    let mount = typeof s.mount === 'string' ? s.mount : '';
+    if (!mount && listenUrl) {
+      try {
+        mount = new URL(listenUrl).pathname;
+      } catch {
+        mount = '';
+      }
+    }
+    if (!mount) continue;
+    const { artist, title } = parseStreamTitle(
+      typeof s.title === 'string' ? s.title : typeof s.yp_currently_playing === 'string' ? s.yp_currently_playing : null,
+    );
+    out.push({
+      mount,
+      listeners: typeof s.listeners === 'number' ? s.listeners : Number(s.listeners ?? 0) || 0,
+      title,
+      artist: typeof s.artist === 'string' && s.artist ? s.artist : artist,
+    });
+  }
+  return out;
 }

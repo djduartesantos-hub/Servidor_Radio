@@ -1,0 +1,649 @@
+import { spawn } from 'node:child_process';
+import { createHash, createHmac } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { Radio, RadioStreamStatus, StreamState } from '@servidor-radio/shared';
+import type { Config } from './config.js';
+import type { Store } from './store.js';
+import {
+  generateIcecastConfig,
+  generateLiquidsoapScript,
+  generatePlaylist,
+  parseIcecastStatus,
+} from './streaming.js';
+
+/**
+ * Orquestrador de streaming.
+ *
+ * Desenho: vive dentro do processo da API (um servidor/VPS, sem peças extra)
+ * e gere processos filhos — um Liquidsoap (AutoDJ) por rádio e um Icecast
+ * partilhado com um mount por rádio. Criar/ativar uma rádio provisiona a
+ * pasta, a playlist e o script e arranca o processo; desativar/apagar para
+ * e limpa; limites novos regeneram a config do Icecast e recarregam com
+ * SIGHUP (sem derrubar ouvintes); playlist nova é apanhada pelo
+ * reload_mode="watch" do Liquidsoap (sem reiniciar).
+ *
+ * Limites conhecidos: escala vertical (uma máquina). Para várias máquinas,
+ * extrair este serviço e trocar o executor por contentores — a interface
+ * ProcessExecutor já isola essa decisão e torna tudo testável sem
+ * Liquidsoap/Icecast instalados.
+ */
+
+export interface ProcessHandle {
+  pid: number | null;
+  kill(signal?: NodeJS.Signals): void;
+  onExit(cb: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  onError(cb: (err: Error) => void): void;
+  onOutput(cb: (line: string) => void): void;
+}
+
+export interface ProcessExecutor {
+  spawn(command: string, args: string[], opts?: { cwd?: string }): ProcessHandle;
+}
+
+/** Executor real: processos filhos do sistema operativo. */
+export class ChildProcessExecutor implements ProcessExecutor {
+  spawn(command: string, args: string[], opts?: { cwd?: string }): ProcessHandle {
+    const child = spawn(command, args, { cwd: opts?.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const outputCbs: ((line: string) => void)[] = [];
+    const emit = (chunk: Buffer) => {
+      for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+        if (line.trim()) for (const cb of outputCbs) cb(line);
+      }
+    };
+    child.stdout?.on('data', emit);
+    child.stderr?.on('data', emit);
+    return {
+      pid: child.pid ?? null,
+      kill: (signal = 'SIGTERM') => {
+        try {
+          child.kill(signal);
+        } catch {
+          /* processo já terminou */
+        }
+      },
+      onExit: (cb) => child.on('exit', (code, signal) => cb(code, signal)),
+      onError: (cb) => child.on('error', cb),
+      onOutput: (cb) => outputCbs.push(cb),
+    };
+  }
+}
+
+export interface Scheduler {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  setInterval(fn: () => void, ms: number): unknown;
+  clearInterval(handle: unknown): void;
+}
+
+const realScheduler: Scheduler = {
+  setTimeout: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    t.unref?.();
+    return t;
+  },
+  clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
+  setInterval: (fn, ms) => {
+    const t = setInterval(fn, ms);
+    t.unref?.();
+    return t;
+  },
+  clearInterval: (h) => clearInterval(h as NodeJS.Timeout),
+};
+
+export interface MetadataEvent {
+  event: 'metadata' | 'live-start' | 'live-stop';
+  title?: string | null;
+  artist?: string | null;
+  djName?: string | null;
+  coverUrl?: string | null;
+}
+
+/**
+ * Aplica um evento de metadados (webhook do Liquidsoap) à rádio:
+ * atualiza o "a tocar agora" e regista no histórico quando a música muda.
+ */
+export async function applyMetadata(
+  store: Store,
+  slug: string,
+  event: MetadataEvent,
+): Promise<Radio | null> {
+  const radio = await store.findRadioBySlug(slug);
+  if (!radio) return null;
+  if (event.event === 'live-start') {
+    return store.updateRadio(radio.id, {
+      isLive: true,
+      liveDjName: event.djName ?? radio.liveDjName,
+    });
+  }
+  if (event.event === 'live-stop') {
+    return store.updateRadio(radio.id, { isLive: false, liveDjName: null });
+  }
+  const title = event.title?.trim() || null;
+  const artist = event.artist?.trim() || null;
+  if (!title && !artist) return radio;
+  const changed = title !== radio.currentTitle || artist !== radio.currentArtist;
+  const updated = await store.updateRadio(radio.id, {
+    currentTitle: title ?? radio.currentTitle,
+    currentArtist: artist ?? radio.currentArtist,
+    currentCoverUrl: event.coverUrl ?? radio.currentCoverUrl,
+  });
+  if (changed && title) {
+    await store.addPlayHistory({
+      radioId: radio.id,
+      title,
+      artist: artist ?? '',
+      coverUrl: event.coverUrl ?? radio.currentCoverUrl,
+      wasLive: radio.isLive,
+      djName: radio.liveDjName,
+    });
+  }
+  return updated;
+}
+
+interface Runtime {
+  radio: Radio;
+  state: StreamState;
+  handle: ProcessHandle | null;
+  pid: number | null;
+  startedAt: string | null;
+  restartCount: number;
+  attempts: number;
+  lastError: string | null;
+  logs: string[];
+  generation: number;
+  scriptHash: string | null;
+  restartTimer: unknown;
+  stableTimer: unknown;
+}
+
+export interface OrchestratorOptions {
+  executor?: ProcessExecutor;
+  scheduler?: Scheduler;
+  /** Leitura do estado do Icecast (injetável para testes). */
+  fetchIcecastStatus?: () => Promise<unknown>;
+  logger?: Pick<Console, 'info' | 'warn' | 'error'>;
+}
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const MAX_LOG_LINES = 200;
+const STABLE_AFTER_MS = 60_000;
+
+export class Orchestrator {
+  private readonly executor: ProcessExecutor;
+  private readonly scheduler: Scheduler;
+  private readonly fetchStatus: () => Promise<unknown>;
+  private readonly log: Pick<Console, 'info' | 'warn' | 'error'>;
+  private readonly dataDir: string;
+  private runtimes = new Map<string, Runtime>();
+  private icecast: {
+    handle: ProcessHandle | null;
+    configHash: string | null;
+    attempts: number;
+    generation: number;
+    restartTimer: unknown;
+  } = { handle: null, configHash: null, attempts: 0, generation: 0, restartTimer: null };
+  private pollTimer: unknown = null;
+  private shuttingDown = false;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly config: Config,
+    private readonly store: Store,
+    opts: OrchestratorOptions = {},
+  ) {
+    this.executor = opts.executor ?? new ChildProcessExecutor();
+    this.scheduler = opts.scheduler ?? realScheduler;
+    this.log = opts.logger ?? console;
+    this.dataDir = resolve(config.orchestrator.dataDir);
+    this.fetchStatus =
+      opts.fetchIcecastStatus ??
+      (async () => {
+        const { host, port } = config.icecast;
+        const res = await fetch(`http://${host}:${port}/status-json.xsl`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) throw new Error(`Icecast status HTTP ${res.status}`);
+        return res.json();
+      });
+  }
+
+  /* ---------- caminhos e segredos derivados ---------- */
+
+  private radioDir(slug: string) {
+    return join(this.dataDir, 'radios', slug);
+  }
+  private icecastConfigFile() {
+    return join(this.dataDir, 'icecast', 'icecast.xml');
+  }
+
+  /** Password harbor da rádio: derivada do token interno, nunca guardada na BD. */
+  harborPassword(slug: string): string {
+    return createHmac('sha256', this.config.orchestrator.internalToken)
+      .update(`harbor:${slug}`)
+      .digest('hex')
+      .slice(0, 24);
+  }
+
+  private redact(line: string, slug?: string): string {
+    const secrets = [
+      this.config.icecast.sourcePassword,
+      this.config.icecast.adminPassword,
+      this.config.icecast.relayPassword,
+      this.config.orchestrator.internalToken,
+      ...(slug ? [this.harborPassword(slug)] : []),
+    ].filter((s) => s.length >= 4);
+    let out = line;
+    for (const secret of secrets) out = out.split(secret).join('***');
+    return out;
+  }
+
+  /** Serializa operações para criações/edições simultâneas não colidirem. */
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /* ---------- ciclo de vida global ---------- */
+
+  /** Arranque: Icecast + reconciliação (rádios ativas voltam a tocar). */
+  async start(): Promise<void> {
+    this.shuttingDown = false;
+    await mkdir(join(this.dataDir, 'icecast', 'logs'), { recursive: true });
+    await this.syncIcecastConfig();
+    this.startIcecast();
+    await this.reconcile();
+    const interval = this.config.orchestrator.pollIntervalMs;
+    if (interval > 0) {
+      this.pollTimer = this.scheduler.setInterval(() => {
+        void this.pollIcecastOnce().catch(() => undefined);
+      }, interval);
+    }
+    this.log.info('[orquestrador] iniciado');
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    if (this.pollTimer) this.scheduler.clearInterval(this.pollTimer);
+    for (const rt of this.runtimes.values()) this.stopProcess(rt);
+    this.icecast.generation += 1;
+    if (this.icecast.restartTimer) this.scheduler.clearTimeout(this.icecast.restartTimer);
+    this.icecast.handle?.kill('SIGTERM');
+    this.icecast.handle = null;
+  }
+
+  /** Garante que o estado dos processos corresponde ao estado na BD. */
+  async reconcile(): Promise<void> {
+    const radios = await this.store.listRadios();
+    const known = new Set(radios.map((r) => r.id));
+    for (const [id, rt] of this.runtimes) {
+      if (!known.has(id)) {
+        this.stopProcess(rt);
+        this.runtimes.delete(id);
+      }
+    }
+    for (const radio of radios) await this.syncRadio(radio);
+  }
+
+  /* ---------- sincronização por rádio ---------- */
+
+  /**
+   * Provisiona e (se ativa e ligada) arranca a rádio. Chamado ao criar,
+   * editar limites/playlist e na reconciliação. Mudanças só de limites
+   * recarregam o Icecast; playlist nova não reinicia o processo.
+   */
+  syncRadio(radio: Radio): Promise<void> {
+    return this.enqueue(() => this.syncRadioInner(radio));
+  }
+
+  private async syncRadioInner(radioIn: Radio): Promise<void> {
+    let radio = radioIn;
+    const rt = this.runtimeFor(radio);
+    rt.radio = radio;
+
+    if (radio.status !== 'active' || !radio.streamEnabled) {
+      this.stopProcess(rt);
+      await this.syncIcecastConfig();
+      return;
+    }
+
+    if (!radio.harborPort) {
+      const port = await this.allocateHarborPort();
+      radio = (await this.store.updateRadio(radio.id, { harborPort: port })) ?? { ...radio, harborPort: port };
+      rt.radio = radio;
+    }
+
+    const scriptHash = await this.provision(radio);
+    await this.syncIcecastConfig();
+
+    if (!rt.handle) {
+      rt.scriptHash = scriptHash;
+      this.startProcess(rt);
+    } else if (rt.scriptHash !== scriptHash) {
+      // Bitrate/nome/harbor mudaram: reinicia só esta rádio.
+      this.log.info(`[orquestrador] ${radio.slug}: configuração mudou, a reiniciar`);
+      this.stopProcess(rt);
+      rt.scriptHash = scriptHash;
+      this.startProcess(rt);
+    }
+    // Playlist/limites apenas: ficheiros já atualizados, processo continua.
+  }
+
+  /** Apaga a rádio do streaming: para o processo e limpa a pasta. */
+  removeRadio(radio: Radio): Promise<void> {
+    return this.enqueue(async () => {
+      const rt = this.runtimes.get(radio.id);
+      if (rt) {
+        this.stopProcess(rt);
+        this.runtimes.delete(radio.id);
+      }
+      await rm(this.radioDir(radio.slug), { recursive: true, force: true });
+      await this.syncIcecastConfig();
+    });
+  }
+
+  /** Liga/desliga manualmente (estado desejado persistido na BD). */
+  async setStreamEnabled(radio: Radio, enabled: boolean): Promise<Radio> {
+    const updated = (await this.store.updateRadio(radio.id, { streamEnabled: enabled })) ?? {
+      ...radio,
+      streamEnabled: enabled,
+    };
+    await this.syncRadio(updated);
+    return updated;
+  }
+
+  /** Reinício manual imediato, com contador de tentativas a zero. */
+  restartRadio(radio: Radio): Promise<void> {
+    return this.enqueue(async () => {
+      const rt = this.runtimeFor(radio);
+      rt.radio = radio;
+      rt.attempts = 0;
+      this.stopProcess(rt);
+      if (radio.status === 'active' && radio.streamEnabled) {
+        await this.syncRadioInner(radio);
+      }
+    });
+  }
+
+  private runtimeFor(radio: Radio): Runtime {
+    let rt = this.runtimes.get(radio.id);
+    if (!rt) {
+      rt = {
+        radio,
+        state: 'stopped',
+        handle: null,
+        pid: null,
+        startedAt: null,
+        restartCount: 0,
+        attempts: 0,
+        lastError: null,
+        logs: [],
+        generation: 0,
+        scriptHash: null,
+        restartTimer: null,
+        stableTimer: null,
+      };
+      this.runtimes.set(radio.id, rt);
+    }
+    return rt;
+  }
+
+  private async allocateHarborPort(): Promise<number> {
+    const radios = await this.store.listRadios();
+    const used = new Set(radios.map((r) => r.harborPort).filter((p): p is number => !!p));
+    let port = this.config.orchestrator.harborBasePort;
+    while (used.has(port)) port += 1;
+    return port;
+  }
+
+  /** Escreve pasta, playlist e script da rádio. Devolve o hash do script. */
+  private async provision(radio: Radio): Promise<string> {
+    const dir = this.radioDir(radio.slug);
+    const mediaDir = join(dir, 'media');
+    await mkdir(mediaDir, { recursive: true });
+
+    const playlistTracks = await this.store.listDefaultPlaylistTracks(radio.id);
+    const tracks = playlistTracks.length > 0 ? playlistTracks : await this.store.listTracks(radio.id);
+    const playlistFile = join(dir, 'playlist.m3u');
+    await writeFile(playlistFile, generatePlaylist(tracks, mediaDir), 'utf8');
+
+    const script = generateLiquidsoapScript(radio, {
+      icecastHost: this.config.icecast.host,
+      icecastPort: this.config.icecast.port,
+      sourcePassword: this.config.icecast.sourcePassword,
+      harborPort: radio.harborPort ?? this.config.orchestrator.harborBasePort,
+      harborPassword: this.harborPassword(radio.slug),
+      mediaDir,
+      playlistFile,
+      metadataWebhook: {
+        url: `${this.config.orchestrator.apiInternalBaseUrl}/internal/metadata`,
+        token: this.config.orchestrator.internalToken,
+      },
+    });
+    // O script contém passwords: só o dono do processo o pode ler.
+    await writeFile(join(dir, 'autodj.liq'), script, { encoding: 'utf8', mode: 0o600 });
+    return hash(script);
+  }
+
+  /* ---------- processos Liquidsoap ---------- */
+
+  private startProcess(rt: Runtime): void {
+    const { slug } = rt.radio;
+    const generation = ++rt.generation;
+    rt.state = 'starting';
+    let handle: ProcessHandle;
+    try {
+      handle = this.executor.spawn(this.config.orchestrator.liquidsoapBin, [
+        join(this.radioDir(slug), 'autodj.liq'),
+      ]);
+    } catch (err) {
+      this.onProcessGone(rt, generation, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    rt.handle = handle;
+    rt.pid = handle.pid;
+    rt.startedAt = new Date().toISOString();
+    rt.state = 'running';
+    rt.lastError = null;
+    this.pushLog(rt, `[orquestrador] AutoDJ arrancado (pid ${handle.pid ?? '?'})`);
+    handle.onOutput((line) => this.pushLog(rt, line));
+    handle.onError((err) => this.onProcessGone(rt, generation, err.message));
+    handle.onExit((code, signal) =>
+      this.onProcessGone(rt, generation, `terminou (code=${code ?? '—'}, signal=${signal ?? '—'})`),
+    );
+    if (rt.stableTimer) this.scheduler.clearTimeout(rt.stableTimer);
+    rt.stableTimer = this.scheduler.setTimeout(() => {
+      rt.attempts = 0;
+    }, STABLE_AFTER_MS);
+  }
+
+  private onProcessGone(rt: Runtime, generation: number, reason: string): void {
+    if (generation !== rt.generation || this.shuttingDown) return;
+    rt.handle = null;
+    rt.pid = null;
+    rt.lastError = this.redact(reason, rt.radio.slug);
+    this.pushLog(rt, `[orquestrador] processo caiu: ${rt.lastError}`);
+    if (rt.radio.status !== 'active' || !rt.radio.streamEnabled) {
+      rt.state = 'stopped';
+      return;
+    }
+    rt.attempts += 1;
+    rt.restartCount += 1;
+    const delay = Math.min(
+      this.config.orchestrator.restartMaxDelayMs,
+      this.config.orchestrator.restartBaseDelayMs * 2 ** (rt.attempts - 1),
+    );
+    rt.state = 'restarting';
+    this.pushLog(rt, `[orquestrador] novo arranque em ${delay}ms (tentativa ${rt.attempts})`);
+    if (rt.restartTimer) this.scheduler.clearTimeout(rt.restartTimer);
+    rt.restartTimer = this.scheduler.setTimeout(() => {
+      if (!this.shuttingDown && rt.radio.status === 'active' && rt.radio.streamEnabled) {
+        this.startProcess(rt);
+      }
+    }, delay);
+  }
+
+  private stopProcess(rt: Runtime): void {
+    rt.generation += 1;
+    if (rt.restartTimer) this.scheduler.clearTimeout(rt.restartTimer);
+    if (rt.stableTimer) this.scheduler.clearTimeout(rt.stableTimer);
+    rt.restartTimer = null;
+    rt.stableTimer = null;
+    if (rt.handle) {
+      rt.handle.kill('SIGTERM');
+      this.pushLog(rt, '[orquestrador] AutoDJ parado');
+    }
+    rt.handle = null;
+    rt.pid = null;
+    rt.state = 'stopped';
+  }
+
+  private pushLog(rt: Runtime, line: string): void {
+    rt.logs.push(`${new Date().toISOString()} ${this.redact(line, rt.radio.slug)}`);
+    if (rt.logs.length > MAX_LOG_LINES) rt.logs.splice(0, rt.logs.length - MAX_LOG_LINES);
+  }
+
+  /* ---------- Icecast ---------- */
+
+  /** Regenera a config com os mounts ativos e recarrega (SIGHUP) se mudou. */
+  private async syncIcecastConfig(): Promise<void> {
+    const radios = await this.store.listRadios();
+    const xml = generateIcecastConfig(radios, {
+      hostname: this.config.icecast.hostname,
+      port: this.config.icecast.port,
+      sourcePassword: this.config.icecast.sourcePassword,
+      adminPassword: this.config.icecast.adminPassword,
+      relayPassword: this.config.icecast.relayPassword,
+      maxClients: this.config.icecast.maxClients,
+      baseDir: '/usr/share/icecast2',
+      logDir: join(this.dataDir, 'icecast', 'logs'),
+      webRoot: '/usr/share/icecast2/web',
+      adminRoot: '/usr/share/icecast2/admin',
+    });
+    const nextHash = hash(xml);
+    if (nextHash === this.icecast.configHash) return;
+    await mkdir(join(this.dataDir, 'icecast', 'logs'), { recursive: true });
+    // Contém passwords de fonte/admin: permissões restritas.
+    await writeFile(this.icecastConfigFile(), xml, { encoding: 'utf8', mode: 0o600 });
+    const first = this.icecast.configHash === null;
+    this.icecast.configHash = nextHash;
+    if (!first && this.icecast.handle) {
+      // SIGHUP recarrega mounts/limites sem derrubar os ouvintes ligados.
+      this.icecast.handle.kill('SIGHUP');
+      this.log.info('[orquestrador] config Icecast recarregada (SIGHUP)');
+    }
+  }
+
+  private startIcecast(): void {
+    if (this.icecast.handle || this.shuttingDown) return;
+    const generation = ++this.icecast.generation;
+    let handle: ProcessHandle;
+    try {
+      handle = this.executor.spawn(this.config.orchestrator.icecastBin, [
+        '-c',
+        this.icecastConfigFile(),
+      ]);
+    } catch (err) {
+      this.onIcecastGone(generation, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    this.icecast.handle = handle;
+    handle.onOutput((line) => this.log.info(`[icecast] ${this.redact(line)}`));
+    handle.onError((err) => this.onIcecastGone(generation, err.message));
+    handle.onExit((code, signal) =>
+      this.onIcecastGone(generation, `terminou (code=${code ?? '—'}, signal=${signal ?? '—'})`),
+    );
+  }
+
+  private onIcecastGone(generation: number, reason: string): void {
+    if (generation !== this.icecast.generation || this.shuttingDown) return;
+    this.icecast.handle = null;
+    this.icecast.attempts += 1;
+    const delay = Math.min(
+      this.config.orchestrator.restartMaxDelayMs,
+      this.config.orchestrator.restartBaseDelayMs * 2 ** (this.icecast.attempts - 1),
+    );
+    this.log.error(
+      `[orquestrador] Icecast caiu (${this.redact(reason)}); novo arranque em ${delay}ms`,
+    );
+    if (this.icecast.restartTimer) this.scheduler.clearTimeout(this.icecast.restartTimer);
+    this.icecast.restartTimer = this.scheduler.setTimeout(() => this.startIcecast(), delay);
+  }
+
+  /* ---------- estado, logs e metadados ---------- */
+
+  isOnAir(radioId: string): boolean {
+    return this.runtimes.get(radioId)?.state === 'running';
+  }
+
+  status(radio: Radio): RadioStreamStatus {
+    const rt = this.runtimes.get(radio.id);
+    return {
+      radioId: radio.id,
+      slug: radio.slug,
+      state: rt?.state ?? 'stopped',
+      pid: rt?.pid ?? null,
+      startedAt: rt?.startedAt ?? null,
+      restartCount: rt?.restartCount ?? 0,
+      lastError: rt?.lastError ?? null,
+      mount: radio.mount,
+      streamUrl: `${this.config.streamPublicBaseUrl}${radio.mount}`,
+      harbor: {
+        host: this.config.orchestrator.harborPublicHost,
+        port: radio.harborPort,
+        mount: `/${radio.slug}`,
+        user: 'source',
+        password: this.harborPassword(radio.slug),
+      },
+    };
+  }
+
+  logs(radioId: string, limit = 100): string[] {
+    const rt = this.runtimes.get(radioId);
+    if (!rt) return [];
+    return rt.logs.slice(-Math.max(1, Math.min(limit, MAX_LOG_LINES)));
+  }
+
+  /**
+   * Lê /status-json.xsl do Icecast e atualiza ouvintes e título na BD.
+   * Complementa o webhook do Liquidsoap; se o Icecast não responder,
+   * mantém os últimos valores conhecidos (fallback gracioso).
+   */
+  async pollIcecastOnce(): Promise<void> {
+    let sources;
+    try {
+      sources = parseIcecastStatus(await this.fetchStatus());
+    } catch {
+      return;
+    }
+    const byMount = new Map(sources.map((s) => [s.mount, s]));
+    for (const radio of await this.store.listRadios()) {
+      if (radio.status !== 'active') continue;
+      const source = byMount.get(radio.mount);
+      if (!source) {
+        if (radio.listeners !== 0) await this.store.updateRadio(radio.id, { listeners: 0 });
+        continue;
+      }
+      const patch: Partial<Radio> = {};
+      if (source.listeners !== radio.listeners) patch.listeners = source.listeners;
+      const titleChanged =
+        source.title && (source.title !== radio.currentTitle || source.artist !== radio.currentArtist);
+      if (titleChanged) {
+        patch.currentTitle = source.title;
+        patch.currentArtist = source.artist;
+      }
+      if (Object.keys(patch).length > 0) await this.store.updateRadio(radio.id, patch);
+      if (titleChanged && source.title) {
+        await this.store.addPlayHistory({
+          radioId: radio.id,
+          title: source.title,
+          artist: source.artist ?? '',
+          coverUrl: radio.currentCoverUrl,
+          wasLive: radio.isLive,
+          djName: radio.liveDjName,
+        });
+      }
+    }
+  }
+}

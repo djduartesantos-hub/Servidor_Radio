@@ -1,5 +1,5 @@
 import pg from 'pg';
-import type { ChatMessage, Radio, SongRequest, Track } from '@servidor-radio/shared';
+import type { ChatMessage, PlayHistoryEntry, Radio, SongRequest, Track } from '@servidor-radio/shared';
 import type { Store, UserRecord } from './store.js';
 
 type Row = Record<string, unknown>;
@@ -108,5 +108,24 @@ export class PgStore implements Store {
   }
   createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>) {
     return this.insert<ChatMessage>('chat_messages', { ...input });
+  }
+  listDefaultPlaylistTracks(radioId: string) {
+    return this.many<Track>(
+      `SELECT t.* FROM tracks t
+       JOIN playlist_tracks pt ON pt.track_id = t.id
+       JOIN playlists p ON p.id = pt.playlist_id
+       WHERE p.radio_id = $1 AND p.is_default = true
+       ORDER BY pt.position, t.created_at`,
+      [radioId],
+    );
+  }
+  addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>) {
+    return this.insert<PlayHistoryEntry>('play_history', { ...input });
+  }
+  listPlayHistory(radioId: string, limit: number) {
+    return this.many<PlayHistoryEntry>(
+      'SELECT * FROM play_history WHERE radio_id = $1 ORDER BY played_at DESC LIMIT $2',
+      [radioId, limit],
+    );
   }
 }
