@@ -193,6 +193,8 @@ describe('geradores de streaming', () => {
     bitrateKbps: 192,
     diskQuotaMb: 1024,
     mount: '/radio-sol',
+    harborPort: 8001,
+    streamEnabled: true,
     isLive: false,
     liveDjName: null,
     currentTitle: null,
