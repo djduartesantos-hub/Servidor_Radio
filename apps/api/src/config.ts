@@ -7,6 +7,14 @@ export interface Config {
   adminEmail: string;
   adminPassword: string;
   streamPublicBaseUrl: string;
+  uploads: {
+    /** Tamanho máximo por ficheiro de música (MB). */
+    maxFileMb: number;
+    /** Máximo de ficheiros por pedido de upload. */
+    maxFiles: number;
+    /** Tamanho máximo de uma capa enviada manualmente (MB). */
+    maxCoverMb: number;
+  };
   icecast: {
     host: string;
     port: number;
@@ -60,6 +68,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminEmail: env.ADMIN_EMAIL ?? 'admin@exemplo.pt',
     adminPassword: env.ADMIN_PASSWORD ?? 'admin12345',
     streamPublicBaseUrl: (env.STREAM_PUBLIC_BASE_URL ?? 'http://localhost:8000').replace(/\/$/, ''),
+    uploads: {
+      maxFileMb: Number(env.UPLOAD_MAX_FILE_MB ?? 50),
+      maxFiles: Number(env.UPLOAD_MAX_FILES ?? 50),
+      maxCoverMb: Number(env.UPLOAD_MAX_COVER_MB ?? 5),
+    },
     icecast: {
       host: env.ICECAST_HOST ?? '127.0.0.1',
       port: Number(env.ICECAST_PORT ?? 8000),
