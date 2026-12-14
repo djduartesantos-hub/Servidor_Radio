@@ -108,10 +108,14 @@ tudo gerido num painel único, rápido e bonito.
 
 ## Fases
 
-- **Fase 0 — Fundação:** monorepo, Docker Compose (API, web, Postgres,
+- **Fase 0 — Fundação:** ✅ monorepo, Docker Compose (API, web, Postgres,
   Redis, Icecast), autenticação e papéis, design system do painel.
-- **Fase 1 — Streaming a funcionar:** criar rádio → mount Icecast +
-  Liquidsoap AutoDJ com uma playlist → ouvir no browser. A prova de vida.
+- **Fase 1 — Streaming a funcionar:** ✅ código completo com orquestrador
+  (criar rádio → provisiona pasta/playlist/script, arranca Liquidsoap +
+  mount Icecast, restart com backoff, reconciliação no arranque,
+  now-playing real via webhook + estado do Icecast, controlo e logs no
+  painel). Falta validar a stack numa máquina com Docker (Icecast/
+  Liquidsoap reais a tocar e migration contra Postgres real).
 - **Fase 2 — Painel multi-rádio:** contas, limites/quotas, biblioteca com
   upload e tags/capas, playlists e rotação, locutores ao vivo com fallback.
 - **Fase 3 — Página pública + player Spotify:** a tocar agora em tempo

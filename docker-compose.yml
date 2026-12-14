@@ -2,13 +2,17 @@
 # 1) cp .env.example .env  e troca as passwords/segredos
 # 2) docker compose up --build
 # Painel: http://localhost:5173 · API: http://localhost:3333/health · Icecast: http://localhost:8000
+#
+# O serviço "api" inclui o orquestrador de streaming: gere um processo
+# Liquidsoap (AutoDJ) por rádio e o Icecast partilhado, como processos
+# filhos no mesmo contentor (ver README > Orquestrador).
 services:
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: servidor_radio
       POSTGRES_USER: radio
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-troca-esta-password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radio-dev-password}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     ports:
@@ -24,19 +28,6 @@ services:
     ports:
       - "6379:6379"
 
-  icecast:
-    image: libretime/icecast:2.4.4
-    environment:
-      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-troca-source-password}
-      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-troca-admin-password}
-      ICECAST_RELAY_PASSWORD: ${ICECAST_RELAY_PASSWORD:-troca-relay-password}
-      ICECAST_HOSTNAME: ${ICECAST_HOSTNAME:-localhost}
-      ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-1000}
-    volumes:
-      - ./infra/icecast/icecast.xml.template:/etc/icecast.xml.template:ro
-    ports:
-      - "8000:8000"
-
   api:
     build:
       context: .
@@ -44,24 +35,39 @@ services:
     environment:
       NODE_ENV: production
       API_PORT: 3333
-      DATABASE_URL: postgres://radio:${POSTGRES_PASSWORD:-troca-esta-password}@postgres:5432/servidor_radio
+      DATABASE_URL: postgres://radio:${POSTGRES_PASSWORD:-radio-dev-password}@postgres:5432/servidor_radio
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET no .env}
+      JWT_SECRET: ${JWT_SECRET:-troca-este-segredo}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-troca-este-token-interno}
       SEED_DEMO: ${SEED_DEMO:-true}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@exemplo.pt}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Define ADMIN_PASSWORD no .env}
-      ICECAST_HOST: icecast
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+      # Orquestrador de streaming
+      ORCHESTRATOR_ENABLED: ${ORCHESTRATOR_ENABLED:-true}
+      STREAM_DATA_DIR: /data
+      HARBOR_BASE_PORT: 8001
+      HARBOR_PUBLIC_HOST: ${HARBOR_PUBLIC_HOST:-localhost}
+      ICECAST_HOST: 127.0.0.1
       ICECAST_PORT: 8000
-      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-troca-source-password}
+      ICECAST_HOSTNAME: ${ICECAST_HOSTNAME:-localhost}
+      ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-1000}
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-source-password-dev}
+      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-admin-password-dev}
+      ICECAST_RELAY_PASSWORD: ${ICECAST_RELAY_PASSWORD:-relay-password-dev}
       STREAM_PUBLIC_BASE_URL: ${STREAM_PUBLIC_BASE_URL:-http://localhost:8000}
+    volumes:
+      # Configs geradas, playlists, logs e media das rádios
+      - stream-data:/data
     ports:
       - "3333:3333"
+      # Icecast (ouvintes)
+      - "8000:8000"
+      # Harbor dos locutores ao vivo (uma porta por rádio)
+      - "8001-8020:8001-8020"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
-      icecast:
         condition: service_started
 
   web:
@@ -75,3 +81,4 @@ services:
 
 volumes:
   postgres-data:
+  stream-data:
