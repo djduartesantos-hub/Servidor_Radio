@@ -1,6 +1,23 @@
 import pg from 'pg';
-import type { ChatMessage, PlayHistoryEntry, Radio, SongRequest, Track } from '@servidor-radio/shared';
-import type { Store, UserRecord } from './store.js';
+import type {
+  ChatMessage,
+  DjSession,
+  PlayHistoryEntry,
+  Playlist,
+  PlaylistTrackEntry,
+  Radio,
+  SongRequest,
+  Track,
+} from '@servidor-radio/shared';
+import {
+  normalizeDj,
+  normalizePlaylist,
+  normalizeRadio,
+  normalizeTrack,
+  type RadioDjRecord,
+  type Store,
+  type UserRecord,
+} from './store.js';
 
 type Row = Record<string, unknown>;
 
@@ -10,12 +27,18 @@ const snake = (s: string) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 function fromRow<T>(row: Row): T {
   const out: Row = {};
   for (const [key, value] of Object.entries(row)) {
-    out[camel(key)] = value instanceof Date ? value.toISOString() : value;
+    out[camel(key)] =
+      value instanceof Date ? value.toISOString() : typeof value === 'string' && /^-?\d+$/.test(value) && key.endsWith('_bytes') ? Number(value) : value;
   }
   return out as T;
 }
 
-/** Implementação PostgreSQL do Store (schema em migrations/001_init.sql). */
+/** Colunas JSONB: o node-pg não serializa arrays de objetos como JSON. */
+const JSON_COLUMNS = new Set(['rotation', 'schedules']);
+const dbValue = (key: string, value: unknown) =>
+  JSON_COLUMNS.has(key) && value !== null && value !== undefined ? JSON.stringify(value) : value;
+
+/** Implementação PostgreSQL do Store (schema em migrations/). */
 export class PgStore implements Store {
   kind = 'postgres' as const;
   private pool: pg.Pool;
@@ -30,9 +53,28 @@ export class PgStore implements Store {
     const placeholders = entries.map((_, i) => `$${i + 1}`);
     const { rows } = await this.pool.query(
       `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`,
-      entries.map(([, v]) => v),
+      entries.map(([k, v]) => dbValue(k, v)),
     );
     return fromRow<T>(rows[0]);
+  }
+
+  private async update<T>(
+    table: string,
+    id: string,
+    patch: Record<string, unknown>,
+    touchUpdatedAt = false,
+  ): Promise<T | null> {
+    const entries = Object.entries(patch).filter(
+      ([k, v]) => v !== undefined && k !== 'id' && k !== 'createdAt',
+    );
+    if (entries.length === 0) return this.one<T>(`SELECT * FROM ${table} WHERE id = $1`, [id]);
+    const sets = entries.map(([k], i) => `${snake(k)} = $${i + 2}`);
+    if (touchUpdatedAt) sets.push('updated_at = now()');
+    const { rows } = await this.pool.query(
+      `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
+      [id, ...entries.map(([k, v]) => dbValue(k, v))],
+    );
+    return rows[0] ? fromRow<T>(rows[0]) : null;
   }
 
   private async one<T>(sql: string, params: unknown[]): Promise<T | null> {
@@ -54,41 +96,59 @@ export class PgStore implements Store {
   findUserById(id: string) {
     return this.one<UserRecord>('SELECT * FROM users WHERE id = $1', [id]);
   }
-  createRadio(input: Omit<Radio, 'id' | 'createdAt' | 'updatedAt'>) {
-    return this.insert<Radio>('radios', { ...input });
+  async createRadio(input: Omit<Radio, 'id' | 'createdAt' | 'updatedAt'>) {
+    return normalizeRadio(await this.insert<Radio>('radios', { ...input }));
   }
-  listRadios(ownerId?: string) {
-    return ownerId
-      ? this.many<Radio>('SELECT * FROM radios WHERE owner_id = $1 ORDER BY created_at', [ownerId])
-      : this.many<Radio>('SELECT * FROM radios ORDER BY created_at', []);
+  async listRadios(ownerId?: string) {
+    const radios = ownerId
+      ? await this.many<Radio>('SELECT * FROM radios WHERE owner_id = $1 ORDER BY created_at', [ownerId])
+      : await this.many<Radio>('SELECT * FROM radios ORDER BY created_at', []);
+    return radios.map(normalizeRadio);
   }
-  findRadioById(id: string) {
-    return this.one<Radio>('SELECT * FROM radios WHERE id = $1', [id]);
+  async findRadioById(id: string) {
+    const radio = await this.one<Radio>('SELECT * FROM radios WHERE id = $1', [id]);
+    return radio ? normalizeRadio(radio) : null;
   }
-  findRadioBySlug(slug: string) {
-    return this.one<Radio>('SELECT * FROM radios WHERE slug = $1', [slug]);
+  async findRadioBySlug(slug: string) {
+    const radio = await this.one<Radio>('SELECT * FROM radios WHERE slug = $1', [slug]);
+    return radio ? normalizeRadio(radio) : null;
   }
   async updateRadio(id: string, patch: Partial<Radio>) {
-    const entries = Object.entries(patch).filter(
-      ([k, v]) => v !== undefined && k !== 'id' && k !== 'createdAt',
-    );
-    if (entries.length === 0) return this.findRadioById(id);
-    const sets = entries.map(([k], i) => `${snake(k)} = $${i + 2}`);
-    const { rows } = await this.pool.query(
-      `UPDATE radios SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING *`,
-      [id, ...entries.map(([, v]) => v)],
-    );
-    return rows[0] ? fromRow<Radio>(rows[0]) : null;
+    const radio = await this.update<Radio>('radios', id, { ...patch }, true);
+    return radio ? normalizeRadio(radio) : null;
   }
   async deleteRadio(id: string) {
     const { rowCount } = await this.pool.query('DELETE FROM radios WHERE id = $1', [id]);
     return (rowCount ?? 0) > 0;
   }
-  listTracks(radioId: string) {
-    return this.many<Track>('SELECT * FROM tracks WHERE radio_id = $1 ORDER BY created_at', [radioId]);
+  async listTracks(radioId: string) {
+    const tracks = await this.many<Track>(
+      'SELECT * FROM tracks WHERE radio_id = $1 ORDER BY created_at',
+      [radioId],
+    );
+    return tracks.map(normalizeTrack);
   }
-  createTrack(input: Omit<Track, 'id' | 'createdAt'>) {
-    return this.insert<Track>('tracks', { ...input });
+  async createTrack(input: Omit<Track, 'id' | 'createdAt'>) {
+    return normalizeTrack(await this.insert<Track>('tracks', { ...input }));
+  }
+  async findTrackById(id: string) {
+    const track = await this.one<Track>('SELECT * FROM tracks WHERE id = $1', [id]);
+    return track ? normalizeTrack(track) : null;
+  }
+  async updateTrack(id: string, patch: Partial<Track>) {
+    const track = await this.update<Track>('tracks', id, { ...patch });
+    return track ? normalizeTrack(track) : null;
+  }
+  async deleteTrack(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM tracks WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  async diskUsageBytes(radioId: string) {
+    const { rows } = await this.pool.query(
+      'SELECT COALESCE(SUM(size_bytes), 0) AS total FROM tracks WHERE radio_id = $1',
+      [radioId],
+    );
+    return Number(rows[0]?.total ?? 0);
   }
   listRequests(radioId: string) {
     return this.many<SongRequest>(
@@ -109,15 +169,10 @@ export class PgStore implements Store {
   createChatMessage(input: Omit<ChatMessage, 'id' | 'createdAt'>) {
     return this.insert<ChatMessage>('chat_messages', { ...input });
   }
-  listDefaultPlaylistTracks(radioId: string) {
-    return this.many<Track>(
-      `SELECT t.* FROM tracks t
-       JOIN playlist_tracks pt ON pt.track_id = t.id
-       JOIN playlists p ON p.id = pt.playlist_id
-       WHERE p.radio_id = $1 AND p.is_default = true
-       ORDER BY pt.position, t.created_at`,
-      [radioId],
-    );
+  async listDefaultPlaylistTracks(radioId: string) {
+    const playlist = await this.getDefaultPlaylist(radioId);
+    if (!playlist) return [];
+    return (await this.listPlaylistTracks(playlist.id)).map((e) => e.track);
   }
   addPlayHistory(input: Omit<PlayHistoryEntry, 'id' | 'playedAt'>) {
     return this.insert<PlayHistoryEntry>('play_history', { ...input });
@@ -125,6 +180,156 @@ export class PgStore implements Store {
   listPlayHistory(radioId: string, limit: number) {
     return this.many<PlayHistoryEntry>(
       'SELECT * FROM play_history WHERE radio_id = $1 ORDER BY played_at DESC LIMIT $2',
+      [radioId, limit],
+    );
+  }
+
+  /* Playlists */
+  async listPlaylists(radioId: string) {
+    const playlists = await this.many<Playlist>(
+      'SELECT * FROM playlists WHERE radio_id = $1 ORDER BY created_at',
+      [radioId],
+    );
+    return playlists.map(normalizePlaylist);
+  }
+  async createPlaylist(input: Omit<Playlist, 'id' | 'createdAt' | 'updatedAt'>) {
+    if (input.isDefault) await this.unsetDefault(input.radioId);
+    return normalizePlaylist(await this.insert<Playlist>('playlists', { ...input }));
+  }
+  async findPlaylistById(id: string) {
+    const playlist = await this.one<Playlist>('SELECT * FROM playlists WHERE id = $1', [id]);
+    return playlist ? normalizePlaylist(playlist) : null;
+  }
+  async updatePlaylist(id: string, patch: Partial<Playlist>) {
+    if (patch.isDefault) {
+      const current = await this.findPlaylistById(id);
+      if (current) await this.unsetDefault(current.radioId, id);
+    }
+    const playlist = await this.update<Playlist>('playlists', id, { ...patch }, true);
+    return playlist ? normalizePlaylist(playlist) : null;
+  }
+  private async unsetDefault(radioId: string, exceptId?: string) {
+    await this.pool.query(
+      'UPDATE playlists SET is_default = false WHERE radio_id = $1 AND is_default = true AND ($2::uuid IS NULL OR id <> $2)',
+      [radioId, exceptId ?? null],
+    );
+  }
+  async deletePlaylist(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM playlists WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  async listPlaylistTracks(playlistId: string) {
+    const { rows } = await this.pool.query(
+      `SELECT t.*, pt.position AS pt_position, pt.weight AS pt_weight
+       FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+       WHERE pt.playlist_id = $1 ORDER BY pt.position, t.created_at`,
+      [playlistId],
+    );
+    return rows.map((row) => {
+      const { pt_position, pt_weight, ...trackRow } = row as Row;
+      return {
+        track: normalizeTrack(fromRow<Track>(trackRow)),
+        position: Number(pt_position),
+        weight: Number(pt_weight),
+      } satisfies PlaylistTrackEntry;
+    });
+  }
+  async setPlaylistTracks(playlistId: string, entries: { trackId: string; weight: number }[]) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM playlist_tracks WHERE playlist_id = $1', [playlistId]);
+      for (const [i, entry] of entries.entries()) {
+        await client.query(
+          'INSERT INTO playlist_tracks (playlist_id, track_id, position, weight) VALUES ($1, $2, $3, $4)',
+          [playlistId, entry.trackId, i, entry.weight],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  async getDefaultPlaylist(radioId: string) {
+    const playlist = await this.one<Playlist>(
+      'SELECT * FROM playlists WHERE radio_id = $1 AND is_default = true LIMIT 1',
+      [radioId],
+    );
+    return playlist ? normalizePlaylist(playlist) : null;
+  }
+
+  /* Locutores */
+  async listDjs(radioId: string) {
+    const djs = await this.many<RadioDjRecord>(
+      'SELECT * FROM radio_djs WHERE radio_id = $1 ORDER BY created_at',
+      [radioId],
+    );
+    return djs.map((dj) => normalizeDj({ ...dj, passwordHash: (dj as unknown as Row).harborPasswordHash as string }));
+  }
+  async createDj(input: Omit<RadioDjRecord, 'id' | 'createdAt' | 'updatedAt'>) {
+    const { passwordHash, ...rest } = input;
+    const dj = await this.insert<RadioDjRecord>('radio_djs', {
+      ...rest,
+      harborPasswordHash: passwordHash,
+    });
+    return normalizeDj({ ...dj, passwordHash: (dj as unknown as Row).harborPasswordHash as string });
+  }
+  async findDjById(id: string) {
+    const dj = await this.one<RadioDjRecord>('SELECT * FROM radio_djs WHERE id = $1', [id]);
+    return dj
+      ? normalizeDj({ ...dj, passwordHash: (dj as unknown as Row).harborPasswordHash as string })
+      : null;
+  }
+  async findDjByUsername(radioId: string, username: string) {
+    const dj = await this.one<RadioDjRecord>(
+      'SELECT * FROM radio_djs WHERE radio_id = $1 AND lower(username) = $2',
+      [radioId, username.toLowerCase()],
+    );
+    return dj
+      ? normalizeDj({ ...dj, passwordHash: (dj as unknown as Row).harborPasswordHash as string })
+      : null;
+  }
+  async updateDj(id: string, patch: Partial<RadioDjRecord>) {
+    const { passwordHash, ...rest } = patch;
+    const dj = await this.update<RadioDjRecord>(
+      'radio_djs',
+      id,
+      { ...rest, ...(passwordHash ? { harborPasswordHash: passwordHash } : {}) },
+      true,
+    );
+    return dj
+      ? normalizeDj({ ...dj, passwordHash: (dj as unknown as Row).harborPasswordHash as string })
+      : null;
+  }
+  async deleteDj(id: string) {
+    const { rowCount } = await this.pool.query('DELETE FROM radio_djs WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+  }
+  createDjSession(input: Omit<DjSession, 'id'>) {
+    return this.insert<DjSession>('dj_sessions', { ...input });
+  }
+  async closeOpenDjSession(radioId: string, username?: string) {
+    const { rows } = await this.pool.query(
+      `UPDATE dj_sessions
+       SET ended_at = now(),
+           duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM (now() - started_at))::int)
+       WHERE id = (
+         SELECT id FROM dj_sessions
+         WHERE radio_id = $1 AND ended_at IS NULL
+           AND ($2::text IS NULL OR username = $2)
+         ORDER BY started_at DESC LIMIT 1
+       )
+       RETURNING *`,
+      [radioId, username?.toLowerCase() ?? null],
+    );
+    return rows[0] ? fromRow<DjSession>(rows[0]) : null;
+  }
+  listDjSessions(radioId: string, limit: number) {
+    return this.many<DjSession>(
+      'SELECT * FROM dj_sessions WHERE radio_id = $1 ORDER BY started_at DESC LIMIT $2',
       [radioId, limit],
     );
   }
