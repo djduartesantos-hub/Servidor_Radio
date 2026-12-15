@@ -23,13 +23,23 @@ export interface User {
 }
 
 /** Modelos visuais da página pública da rádio (escolhidos no painel). */
-export type PageTemplate = 'imersivo' | 'classico' | 'neon' | 'claro';
+export type PageTemplate =
+  | 'imersivo'
+  | 'classico'
+  | 'neon'
+  | 'claro'
+  | 'pop'
+  | 'dance'
+  | 'noticias';
 
 export const PAGE_TEMPLATES: readonly PageTemplate[] = [
   'imersivo',
   'classico',
   'neon',
   'claro',
+  'pop',
+  'dance',
+  'noticias',
 ] as const;
 
 /** Definições de chat/pedidos de uma rádio (editáveis pelo dono no painel). */

@@ -152,6 +152,46 @@ export class TcpRequestPusher implements RequestPusher {
   }
 }
 
+
+/** Chave normalizada de faixa para comparar webhook vs polling. */
+function trackKey(title: string | null | undefined, artist: string | null | undefined): string {
+  return `${cleanDisplayText(title).toLowerCase()}|${(displayArtist(artist) ?? '').toLowerCase()}`;
+}
+
+/**
+ * Regista uma reprodução sem duplicar: webhook do Liquidsoap e polling do
+ * Icecast podem anunciar a mesma faixa (por vezes com artista vazio num
+ * deles, ou em corrida). Se a entrada mais recente for a mesma faixa há
+ * menos de 15 minutos, não grava outra — era isto que enchia o histórico
+ * público com a mesma faixa 6× seguidas.
+ */
+async function recordPlayOnce(
+  store: Store,
+  radio: Radio,
+  title: string,
+  artist: string | null,
+  coverUrl: string | null,
+): Promise<void> {
+  const [latest] = await store.listPlayHistory(radio.id, 1);
+  if (latest) {
+    const sameTitle =
+      cleanDisplayText(latest.title).toLowerCase() === cleanDisplayText(title).toLowerCase();
+    const latestArtist = (displayArtist(latest.artist) ?? '').toLowerCase();
+    const newArtist = (displayArtist(artist) ?? '').toLowerCase();
+    const sameArtist = latestArtist === newArtist || !latestArtist || !newArtist;
+    const ageMs = Date.now() - new Date(latest.playedAt).getTime();
+    if (sameTitle && sameArtist && ageMs >= 0 && ageMs < 15 * 60_000) return;
+  }
+  await store.addPlayHistory({
+    radioId: radio.id,
+    title,
+    artist: artist ?? '',
+    coverUrl,
+    wasLive: radio.isLive,
+    djName: radio.liveDjName,
+  });
+}
+
 /**
  * Aplica um evento de metadados (webhook do Liquidsoap) à rádio:
  * atualiza o "a tocar agora" e regista no histórico quando a música muda.
@@ -205,21 +245,14 @@ export async function applyMetadata(
     );
     coverUrl = match?.coverUrl ?? null;
   }
-  const changed = title !== radio.currentTitle || artist !== radio.currentArtist;
+  const changed = trackKey(title, artist) !== trackKey(radio.currentTitle, radio.currentArtist);
   const updated = await store.updateRadio(radio.id, {
     currentTitle: title ?? radio.currentTitle,
     currentArtist: artist ?? radio.currentArtist,
     currentCoverUrl: coverUrl ?? (changed ? null : radio.currentCoverUrl),
   });
   if (changed && title) {
-    await store.addPlayHistory({
-      radioId: radio.id,
-      title,
-      artist: artist ?? '',
-      coverUrl: coverUrl ?? null,
-      wasLive: radio.isLive,
-      djName: radio.liveDjName,
-    });
+    await recordPlayOnce(store, radio, title, artist, coverUrl ?? null);
   }
   return updated;
 }
@@ -937,8 +970,8 @@ export class Orchestrator {
       const sourceArtist = displayArtist(source.artist);
       const titleChanged =
         sourceTitle &&
-        (sourceTitle !== cleanDisplayText(radio.currentTitle) ||
-          sourceArtist !== displayArtist(radio.currentArtist));
+        trackKey(sourceTitle, sourceArtist) !==
+          trackKey(radio.currentTitle, radio.currentArtist);
       let historyCover: string | null = null;
       if (titleChanged) {
         patch.currentTitle = sourceTitle;
@@ -959,14 +992,7 @@ export class Orchestrator {
         if (updated) this.onNowPlayingChanged?.(updated);
       }
       if (titleChanged && sourceTitle) {
-        await this.store.addPlayHistory({
-          radioId: radio.id,
-          title: sourceTitle,
-          artist: sourceArtist ?? '',
-          coverUrl: historyCover,
-          wasLive: radio.isLive,
-          djName: radio.liveDjName,
-        });
+        await recordPlayOnce(this.store, radio, sourceTitle, sourceArtist, historyCover);
       }
     }
   }

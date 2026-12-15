@@ -84,7 +84,7 @@ declare module 'fastify' {
 }
 
 const radioSettingsSchema = z.object({
-  pageTemplate: z.enum(['imersivo', 'classico', 'neon', 'claro']),
+  pageTemplate: z.enum(['imersivo', 'classico', 'neon', 'claro', 'pop', 'dance', 'noticias']),
   chatEnabled: z.boolean(),
   chatAnnounceNowPlaying: z.boolean(),
   chatAnnounceRequests: z.boolean(),
@@ -1917,18 +1917,20 @@ export async function buildApp(
           const dedication = playing.dedication ? ` — “${playing.dedication}”` : '';
           await announce(
             radio,
-            `🎵 Pedido de ${playing.requestedBy}: ${playing.trackArtist ?? ''} — ${playing.trackTitle ?? ''}${dedication}`,
+            `Pedido de ${playing.requestedBy}: ${displayArtist(playing.trackArtist) ? `${displayArtist(playing.trackArtist)} — ` : ''}${cleanDisplayText(playing.trackTitle)}${dedication}`,
           );
         }
       } else if (
         !playing &&
         radio.settings.chatAnnounceNowPlaying &&
         parsed.data.title &&
-        parsed.data.title !== before?.currentTitle
+        cleanDisplayText(parsed.data.title).toLowerCase() !==
+          cleanDisplayText(before?.currentTitle).toLowerCase()
       ) {
+        const announceArtist = displayArtist(parsed.data.artist);
         await announce(
           radio,
-          `▶️ A tocar agora: ${parsed.data.artist ?? ''} — ${parsed.data.title}`,
+          `A tocar agora: ${announceArtist ? `${announceArtist} — ` : ''}${cleanDisplayText(parsed.data.title)}`,
         );
       }
       await hub.broadcastRequests(radio);
