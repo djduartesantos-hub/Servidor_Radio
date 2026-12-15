@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { PAGE_TEMPLATES, type PageTemplate } from '@servidor-radio/shared';
+import {
+  PAGE_TEMPLATES,
+  cleanDisplayText,
+  displayArtist,
+  type PageTemplate,
+} from '@servidor-radio/shared';
 import type {
   ChatMessage,
   ChatRole,
   NowPlaying,
+  PublicTopTrack,
   PublicTrack,
   Radio,
   RadioStreamStatus,
@@ -188,36 +194,57 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
           <span className="brand-name">Servidor_Radio<small>consola de broadcast</small></span>
           <Equalizer bars={4} className="brand-eq" />
         </div>
-        <nav>
+        <nav aria-label="Secções do painel">
           {(
             [
-              ['dashboard', 'Dashboard'],
-              ['biblioteca', 'Biblioteca'],
-              ['playlists', 'Playlists'],
-              ['locutores', 'Locutores'],
-              ['pedidos', 'Pedidos'],
-              ['chat', 'Chat'],
-              ['estatisticas', 'Estatísticas'],
-              ['grelha', 'Grelha'],
-              ['dominios', 'Domínios'],
-              ['mensagens', 'Mensagens'],
-              ['configuracao', 'Configuração'],
-              ['comercial', 'Plano e faturas'],
-              ...(user.role === 'admin' ? [['estado', 'Estado do servidor']] : []),
-            ] as [PanelView, string][]
-          ).map(([key, label]) => (
-            <a
-              key={key}
-              className={view === key ? 'active' : ''}
-              href="#"
-              onClick={(e) => {
-                e.preventDefault();
-                setView(key);
-              }}
-            >
-              <Icon name={key} />
-              <span>{label}</span>
-            </a>
+              ['Consola', [['dashboard', 'Dashboard']]],
+              [
+                'Programação',
+                [
+                  ['biblioteca', 'Biblioteca'],
+                  ['playlists', 'Playlists'],
+                  ['locutores', 'Locutores'],
+                  ['grelha', 'Grelha'],
+                ],
+              ],
+              [
+                'Ouvintes',
+                [
+                  ['pedidos', 'Pedidos'],
+                  ['chat', 'Chat'],
+                  ['mensagens', 'Mensagens'],
+                ],
+              ],
+              [
+                'Gestão',
+                [
+                  ['estatisticas', 'Estatísticas'],
+                  ['dominios', 'Domínios'],
+                  ['configuracao', 'Configuração'],
+                  ['comercial', 'Plano e faturas'],
+                  ...(user.role === 'admin' ? [['estado', 'Estado do servidor']] : []),
+                ],
+              ],
+            ] as [string, [PanelView, string][]][]
+          ).map(([group, items]) => (
+            <div className="nav-group" key={group}>
+              <span className="nav-eyebrow" aria-hidden="true">{group}</span>
+              {items.map(([key, label]) => (
+                <a
+                  key={key}
+                  className={view === key ? 'active' : ''}
+                  href="#"
+                  aria-current={view === key ? 'page' : undefined}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setView(key);
+                  }}
+                >
+                  <Icon name={key} />
+                  <span>{label}</span>
+                </a>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-user">
@@ -331,17 +358,26 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
                       alt=""
                     />
                   ) : (
-                    <span className="radio-card-art" aria-hidden="true"><Icon name="disco" /></span>
+                    <StationCover name={radio.name} className="radio-card-station" />
                   )}
                   <span className={radio.isLive ? 'badge live' : 'badge autodj'}>
                     {radio.isLive ? '● AO VIVO' : 'AutoDJ'}
+                  </span>
+                  <span
+                    className="listeners-pill"
+                    title={`${radio.listeners} ouvintes agora`}
+                    aria-label={`${radio.listeners} ouvintes agora`}
+                  >
+                    <Icon name="ouvintes" /> {radio.listeners}
                   </span>
                   {radio.currentTitle && <Equalizer bars={5} className="card-eq" />}
                 </div>
                 <h3>{radio.name}</h3>
                 <p className="muted">{radio.description || 'Sem descrição'}</p>
-                <p className="now">
-                  {radio.currentArtist ? `${radio.currentArtist} — ${radio.currentTitle}` : 'Nada a tocar'}
+                <p className="now" title={cleanDisplayText(radio.currentTitle) || undefined}>
+                  {cleanDisplayText(radio.currentTitle)
+                    ? `${displayArtist(radio.currentArtist) ? `${displayArtist(radio.currentArtist)} — ` : ''}${cleanDisplayText(radio.currentTitle)}`
+                    : 'Nada a tocar'}
                 </p>
                 <div className="radio-meta">
                   <span>{radio.listeners}/{radio.maxListeners} ouvintes</span>
@@ -568,14 +604,19 @@ function CreateRadio({
 
 /* ---------------- Página pública da rádio ---------------- */
 
-const ROLE_COLORS: Record<ChatRole, string> = {
-  admin: '#ff4757',
-  dono: '#f5c518',
-  moderador: '#c0c0c0',
-  locutor: '#38bdf8',
-  ouvinte: '#1db954',
-  convidado: '#a7a7a7',
-};
+/* Cores de cargo contidas; o tom exato por tema vive no CSS (.role-*). */
+const AVATAR_TONES = [
+  '#b3543f', '#8a6d3b', '#5d6d5a', '#4f6272', '#7a5a72',
+  '#96613a', '#64707d', '#7d3b34', '#6b7050', '#546a6a',
+];
+function avatarTone(name: string): string {
+  let hash = 0;
+  for (const ch of name.toLowerCase()) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return AVATAR_TONES[hash % AVATAR_TONES.length];
+}
+function initialOf(text: string): string {
+  return (cleanDisplayText(text).match(/[\p{L}\p{N}]/u)?.[0] ?? '♪').toUpperCase();
+}
 
 const ROLE_LABEL: Record<ChatRole, string> = {
   admin: 'admin',
@@ -600,12 +641,12 @@ const REQUEST_STATUS_LABEL: Record<SongRequest['status'], string> = {
 /** Rótulos das secções por identidade da página pública. */
 const SECTION_LABELS: Record<
   PageTemplate,
-  { chat: string; requests: string; history: string; team: string; schedule: string }
+  { chat: string; requests: string; history: string; team: string; schedule: string; top: string }
 > = {
-  imersivo: { chat: 'Linha dos ouvintes', requests: 'Pedidos à cabine', history: 'Últimas faixas', team: 'Equipa de estúdio', schedule: 'Grelha de emissão' },
-  classico: { chat: 'Conversa com a rádio', requests: 'Peça a sua música', history: 'O que já passou', team: 'As vozes da casa', schedule: 'Programação' },
-  neon: { chat: 'A pista fala', requests: 'Pede o próximo tema', history: 'Já bateu', team: 'Quem comanda', schedule: 'Cartaz da semana' },
-  claro: { chat: 'Cartas dos ouvintes', requests: 'Discos pedidos', history: 'Arquivo sonoro', team: 'Redação e vozes', schedule: 'Programação da semana' },
+  imersivo: { chat: 'Linha dos ouvintes', requests: 'Pedidos à cabine', history: 'Últimas faixas', team: 'Equipa de estúdio', schedule: 'Grelha de emissão', top: 'Mais tocadas' },
+  classico: { chat: 'Conversa com a rádio', requests: 'Peça a sua música', history: 'O que já passou', team: 'As vozes da casa', schedule: 'Programação', top: 'As mais tocadas' },
+  neon: { chat: 'A pista fala', requests: 'Pede o próximo tema', history: 'Já bateu', team: 'Quem comanda', schedule: 'Cartaz da semana', top: 'Top da pista' },
+  claro: { chat: 'Cartas dos ouvintes', requests: 'Discos pedidos', history: 'Arquivo sonoro', team: 'Redação e vozes', schedule: 'Programação da semana', top: 'Os discos mais tocados' },
 };
 
 /* ---------- Heroes da página pública: 4 identidades, 4 estruturas ---------- */
@@ -619,16 +660,83 @@ interface HeroProps {
   onVolume: (value: number) => void;
 }
 
+/**
+ * Identidade da estação sem fotografia: quando não há logo (nem capa da
+ * faixa), a "capa" é tipográfica — nome da rádio em peso forte sobre a
+ * cor da estação, com padrão subtil. Usada no hero, painel e barra fixa.
+ */
+function StationCover({
+  name,
+  className = '',
+  mini = false,
+}: {
+  name: string;
+  className?: string;
+  mini?: boolean;
+}) {
+  const clean = cleanDisplayText(name) || 'Rádio';
+  const initials = clean
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => word[0]?.toUpperCase() ?? '')
+    .join('');
+  return (
+    <span className={`station-cover${mini ? ' mini' : ''} ${className}`} aria-hidden="true">
+      {mini ? (
+        <span className="station-cover-initials">{initials || 'R'}</span>
+      ) : (
+        <>
+          <span className="station-cover-eyebrow">Rádio</span>
+          <span className="station-cover-name">{clean}</span>
+          <span className="station-cover-rule" />
+        </>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Sinais de vida do hero: ouvintes ao vivo, quem está no ar e estado da
+ * reprodução — pílulas com dados reais do now-playing.
+ */
+function LivePills({ now, playing }: { now: NowPlaying; playing: boolean }) {
+  return (
+    <span className="live-pills">
+      <span className="live-pill listeners" title="Ouvintes ligados agora">
+        <Icon name="ouvintes" />
+        <strong>{now.listeners}</strong> {now.listeners === 1 ? 'ouvinte' : 'ouvintes'}
+      </span>
+      <span className={`live-pill mode${now.isLive ? ' is-live' : ''}`}>
+        <span className="live-pill-dot" aria-hidden="true" />
+        {now.isLive
+          ? `Ao vivo${now.djName ? ` com ${cleanDisplayText(now.djName)}` : ''}`
+          : 'AutoDJ'}
+      </span>
+      {playing ? (
+        <span className="live-pill playing">
+          <Equalizer bars={4} className="pill-eq" /> A ouvir agora
+        </span>
+      ) : (
+        now.onAir && <span className="live-pill onair">A tocar agora</span>
+      )}
+    </span>
+  );
+}
+
 function CoverArt({ now, className = '' }: { now: NowPlaying; className?: string }) {
   const cover = resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl;
   return (
     <div className={`cover ${className}`}>
       {cover ? (
-        <img src={cover} alt="Capa da música atual" />
+        <>
+          {/* Fundo desfocado da própria capa: capas 16:9 preenchem o
+              quadrado sem barras pretas (object-fit: cover). */}
+          <img className="cover-backdrop" src={cover} alt="" aria-hidden="true" />
+          <img className="cover-main" src={cover} alt="Capa da música atual" />
+        </>
       ) : (
-        <span className="cover-fallback" aria-hidden="true">
-          <Icon name="disco" />
-        </span>
+        <StationCover name={now.radio.name} className="cover-station" />
       )}
     </div>
   );
@@ -651,7 +759,7 @@ function VolumeControl({ volume, onVolume }: Pick<HeroProps, 'volume' | 'onVolum
   );
 }
 
-function PlayButton({ playing, onToggle, className = '' }: Pick<HeroProps, 'playing' | 'onToggle'> & { className?: string }) {
+function PlayButton({ playing, onToggle, className = '' }: { playing: boolean; onToggle: () => void; className?: string }) {
   return (
     <button className={`play ${className}`} onClick={onToggle} aria-label={playing ? 'Parar' : 'Ouvir'}>
       {playing ? '❚❚' : '▶'}
@@ -660,21 +768,15 @@ function PlayButton({ playing, onToggle, className = '' }: Pick<HeroProps, 'play
 }
 
 function TrackHeading({ now, titleClass = '', artistClass = '' }: { now: NowPlaying; titleClass?: string; artistClass?: string }) {
+  const title = cleanDisplayText(now.title);
+  const artist = displayArtist(now.artist);
   return (
     <>
-      <h1 key={now.title ?? 'sem-titulo'} className={`track-title ${titleClass}`}>
-        {now.title ?? 'A tocar agora'}
+      <h1 key={title || 'sem-titulo'} className={`track-title ${titleClass}`} title={title || undefined}>
+        {title || 'A tocar agora'}
       </h1>
-      <p className={`artist ${artistClass}`}>{now.artist ?? now.radio.name}</p>
+      {artist && <p className={`artist ${artistClass}`}>{artist}</p>}
     </>
-  );
-}
-
-function LiveBadge({ now }: { now: NowPlaying }) {
-  return (
-    <span className={now.isLive ? 'badge live' : 'badge autodj'}>
-      {now.isLive ? `AO VIVO${now.djName ? ` · ${now.djName}` : ''}` : 'AutoDJ'}
-    </span>
   );
 }
 
@@ -710,22 +812,22 @@ function HeroEstudio(props: HeroProps) {
             {now.radio.description && <small>{now.radio.description}</small>}
           </span>
         </span>
-        <span className={`onair-plate${now.isLive || playing ? ' lit' : ''}`} aria-hidden="true">
-          {now.isLive ? 'ON AIR' : 'AUTO DJ'}
+        <span className={`onair-plate${now.isLive || playing ? ' lit' : ''}`} role="status">
+          {now.isLive ? `ON AIR${now.djName ? ` · ${cleanDisplayText(now.djName)}` : ''}` : 'AUTO DJ'}
         </span>
       </div>
       <div className="console-grid">
         <div className="console-module cover-module">
-          <span className="module-label">Fonte · {now.isLive ? 'microfone' : 'AutoDJ'}</span>
+          <span className="module-label">Fonte</span>
           <CoverArt now={now} />
-          <LiveBadge now={now} />
         </div>
         <div className="console-module main-module">
           <span className="module-label">A tocar agora</span>
           <TrackHeading now={now} />
           <VuMeters playing={playing} />
+          <LivePills now={now} playing={playing} />
           <p className="console-meta">
-            {now.listeners} ouvintes · {now.bitrateKbps} kbps · {connected ? 'ligação em tempo real' : 'a reconectar…'}
+            {now.bitrateKbps} kbps · {connected ? 'ligação em tempo real' : 'a reconectar…'}
           </p>
         </div>
         <div className="console-module control-module">
@@ -770,7 +872,10 @@ function HeroFrequencia(props: HeroProps) {
           ))}
         </div>
         <div className="tuner-ticks" />
-        <div className="tuner-needle" style={{ left: `${needle}%` }} />
+        <div
+          className="tuner-needle"
+          style={{ left: `calc(var(--tuner-inset) + (100% - 2 * var(--tuner-inset)) * ${needle / 100})` }}
+        />
         <div className="tuner-reflection" />
       </div>
       <div className="tuner-body">
@@ -779,8 +884,8 @@ function HeroFrequencia(props: HeroProps) {
           <span className="tuner-freq">{freq.toFixed(1).replace('.', ',')} <small>MHz</small></span>
           <TrackHeading now={now} />
           <p className="tuner-meta">
-            <LiveBadge now={now} /> {now.listeners} ouvintes · {now.bitrateKbps} kbps
-            {connected ? '' : ' · a reconectar…'}
+            <LivePills now={now} playing={playing} />
+            <span>{now.bitrateKbps} kbps{connected ? '' : ' · a reconectar…'}</span>
           </p>
         </div>
         <div className="tuner-controls">
@@ -796,7 +901,8 @@ function HeroFrequencia(props: HeroProps) {
 /** PALCO — cartaz de concerto: ticker, tipografia gigante, blocos sólidos. */
 function HeroPalco(props: HeroProps) {
   const { now, playing } = props;
-  const ticker = `${now.radio.name} — ${now.isLive ? 'AO VIVO' : 'AUTO DJ'} — ${now.title ?? 'A tocar agora'}${now.artist ? ` · ${now.artist}` : ''} — `;
+  const palcoArtist = displayArtist(now.artist);
+  const ticker = `${now.radio.name} — ${now.isLive ? 'AO VIVO' : 'AUTO DJ'} — ${cleanDisplayText(now.title) || 'A tocar agora'}${palcoArtist ? ` · ${palcoArtist}` : ''} — `;
   return (
     <section className={`player-card hero hero-palco${playing ? ' playing' : ''}`}>
       <div className="palco-ticker" aria-hidden="true">
@@ -813,8 +919,9 @@ function HeroPalco(props: HeroProps) {
           <div className="palco-controls">
             <PlayButton {...props} className="play-palco" />
             <VolumeControl {...props} />
-            <span className="palco-meta">{now.listeners} na pista · {now.bitrateKbps} kbps</span>
+            <span className="palco-meta">{now.bitrateKbps} kbps</span>
           </div>
+          <LivePills now={now} playing={playing} />
         </div>
         <div className="palco-cover-wrap">
           <CoverArt now={now} className="palco-cover" />
@@ -846,24 +953,32 @@ function HeroRevista(props: HeroProps) {
         <figure className="revista-figure">
           <CoverArt now={now} className="revista-cover" />
           <figcaption>
-            {now.title ? `“${now.title}”${now.artist ? `, de ${now.artist}` : ''}, a soar agora.` : 'A emissão decorre.'}
+            {cleanDisplayText(now.title)
+              ? `“${cleanDisplayText(now.title)}”${displayArtist(now.artist) ? `, de ${displayArtist(now.artist)}` : ''}, a soar agora.`
+              : 'A emissão decorre.'}
           </figcaption>
         </figure>
         <div className="revista-story">
           <span className="revista-section">{now.isLive ? 'Em direto' : 'Agora a tocar'}</span>
           <TrackHeading now={now} titleClass="revista-headline" artistClass="revista-byline" />
-          <p className="revista-lede">
-            <span className="revista-dropcap">{(now.artist ?? now.radio.name).slice(0, 1).toUpperCase()}</span>
-            {now.isLive
-              ? ` ${now.djName ?? 'O locutor'} está ao microfone. Carregue no play e entre na emissão sem sair desta página.`
-              : ' O AutoDJ mantém a emissão a correr, faixa após faixa. Carregue no play e ouça sem sair desta página.'}
-            {connected ? '' : ' A ligação em tempo real está a ser restabelecida.'}
-          </p>
+          {(() => {
+            const lede = now.isLive
+              ? `${cleanDisplayText(now.djName) || 'O locutor'} está ao microfone. Carregue no play e entre na emissão sem sair desta página.`
+              : 'O AutoDJ mantém a emissão a correr, faixa após faixa. Carregue no play e ouça sem sair desta página.';
+            return (
+              <p className="revista-lede">
+                <span className="revista-dropcap" aria-hidden="true">{lede.slice(0, 1)}</span>
+                {lede.slice(1)}
+                {connected ? '' : ' A ligação em tempo real está a ser restabelecida.'}
+              </p>
+            );
+          })()}
           <div className="revista-player">
             <PlayButton {...props} className="play-revista" />
             <span className="revista-player-label">{playing ? 'A ouvir — toque para parar' : 'Ouvir a emissão'}</span>
             <VolumeControl {...props} />
           </div>
+          <LivePills now={now} playing={playing} />
           <p className="revista-meta">{now.bitrateKbps} kbps · transmissão contínua</p>
         </div>
       </div>
@@ -885,6 +1000,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
   const [team, setTeam] = useState<
     { displayName: string; schedules: { dayOfWeek: number; startTime: string; endTime: string }[] }[]
   >([]);
+  const [topTracks, setTopTracks] = useState<PublicTopTrack[]>([]);
   const [history, setHistory] = useState<
     { id: string; title: string; artist: string; coverUrl: string | null; playedAt: string }[]
   >([]);
@@ -915,7 +1031,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
 
   useEffect(() => {
     if (!now) return;
-    document.title = `${now.title ?? now.radio.name} · ${now.radio.name}`;
+    document.title = `${cleanDisplayText(now.title) || now.radio.name} · ${now.radio.name}`;
     const theme = document.querySelector('meta[name="theme-color"]');
     if (theme) theme.setAttribute('content', now.radio.accentColor);
     if (now.radio.logoUrl) {
@@ -937,6 +1053,11 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
   useEffect(() => {
     api.team(slug).then((r) => setTeam(r.team)).catch(() => undefined);
   }, [slug]);
+
+  // Ranking "Mais tocadas": histórico real agregado pela API.
+  useEffect(() => {
+    api.topTracks(slug).then((r) => setTopTracks(r.topTracks)).catch(() => undefined);
+  }, [slug, now?.title, now?.artist]);
 
   const [schedule, setSchedule] = useState<{
     now: { title: string; startTime: string; endTime: string } | null;
@@ -967,8 +1088,8 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
     if (!now || !('mediaSession' in navigator)) return;
     const artwork = resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl;
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: now.title ?? now.radio.name,
-      artist: now.artist ?? (now.isLive ? (now.djName ?? 'Ao vivo') : 'AutoDJ'),
+      title: cleanDisplayText(now.title) || now.radio.name,
+      artist: displayArtist(now.artist) ?? (now.isLive ? (cleanDisplayText(now.djName) || 'Ao vivo') : 'AutoDJ'),
       album: now.radio.name,
       artwork: artwork ? [{ src: artwork, sizes: '512x512' }] : [],
     });
@@ -996,11 +1117,29 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
 
   const Hero = HEROES[template];
   const labels = SECTION_LABELS[template];
+  const currentTitleKey = cleanDisplayText(now.title).toLowerCase();
+  const currentArtistKey = (displayArtist(now.artist) ?? '').toLowerCase();
+  let skippedCurrent = false;
+  const recentHistory = history.filter((entry) => {
+    if (
+      !skippedCurrent &&
+      currentTitleKey &&
+      cleanDisplayText(entry.title).toLowerCase() === currentTitleKey &&
+      (displayArtist(entry.artist) ?? '').toLowerCase() === currentArtistKey
+    ) {
+      skippedCurrent = true;
+      return false;
+    }
+    return true;
+  });
   return (
     <div
       className={`public template-${template}`}
       data-template={template}
-      style={{ ['--accent' as string]: now.radio.accentColor }}
+      style={{
+        ['--accent' as string]: now.radio.accentColor,
+        ['--station-accent' as string]: now.radio.accentColor,
+      }}
     >
       <button className="ghost back" onClick={() => navigate('/')}>← Painel</button>
       {previewTemplate && (
@@ -1030,7 +1169,13 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             <ul>
               {team.map((dj) => (
                 <li key={dj.displayName}>
-                  <span className="history-fallback"><Icon name="locutores" /></span>
+                  <span
+                    className="history-fallback history-initial"
+                    style={{ background: avatarTone(dj.displayName) }}
+                    aria-hidden="true"
+                  >
+                    {initialOf(dj.displayName)}
+                  </span>
                   <span>
                     <strong>{dj.displayName}</strong>
                     <span className="muted">
@@ -1063,7 +1208,9 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             <ul>
               {schedule.programmes.map((programme) => (
                 <li key={programme.id}>
-                  <span className="history-fallback"><Icon name="grelha" /></span>
+                  <span className="history-fallback history-initial programme-initial" aria-hidden="true">
+                    {initialOf(programme.title)}
+                  </span>
                   <span>
                     <strong>{programme.title}</strong>
                     <span className="muted">
@@ -1077,28 +1224,39 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             </ul>
           </div>
         )}
-        {history.length === 0 && (
+        {recentHistory.length === 0 && (
           <div className="history">
             <h2>{labels.history}</h2>
-            <p className="muted empty-state">O histórico aparece aqui quando as músicas começarem a tocar.</p>
+            <p className="muted empty-state">
+              Ainda não há faixas anteriores nesta sessão — o que tocar a seguir
+              fica registado aqui.
+            </p>
           </div>
         )}
-        {history.length > 0 && (
+        {recentHistory.length > 0 && (
           <div className="history">
             <h2>{labels.history}</h2>
             <ul>
-              {history.slice(0, 8).map((entry) => (
+              {recentHistory.slice(0, 8).map((entry) => (
                 <li key={entry.id}>
                   {resolveCoverUrl(entry.coverUrl) ? (
                     <img src={resolveCoverUrl(entry.coverUrl)!} alt="" />
                   ) : (
-                    <span className="history-fallback"><Icon name="disco" /></span>
+                    <span
+                      className="history-fallback history-initial"
+                      style={{ background: avatarTone(entry.title) }}
+                      aria-hidden="true"
+                    >
+                      {initialOf(entry.title)}
+                    </span>
                   )}
-                  <span>
-                    <strong>{entry.title}</strong>
-                    <span className="muted"> · {entry.artist}</span>
+                  <span className="history-text">
+                    <strong title={cleanDisplayText(entry.title)}>{cleanDisplayText(entry.title)}</strong>
+                    {displayArtist(entry.artist) && (
+                      <span className="muted"> · {displayArtist(entry.artist)}</span>
+                    )}
                   </span>
-                  <span className="muted small">
+                  <span className="muted small history-time">
                     {new Date(entry.playedAt).toLocaleTimeString('pt-PT', {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -1109,6 +1267,54 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             </ul>
           </div>
         )}
+        <div className="history top-tracks">
+          <h2>{labels.top}</h2>
+          {topTracks.length === 0 ? (
+            <p className="muted empty-state">
+              O ranking nasce do que a rádio toca — assim que houver
+              reproduções registadas, as faixas mais tocadas aparecem aqui.
+            </p>
+          ) : (
+            <ol className="top-list-public">
+              {topTracks.map((track, index) => {
+                const max = topTracks[0]?.plays ?? 1;
+                return (
+                  <li key={`${track.artist}|${track.title}`}>
+                    <span className="top-rank" aria-hidden="true">{index + 1}</span>
+                    {resolveCoverUrl(track.coverUrl) ? (
+                      <img src={resolveCoverUrl(track.coverUrl)!} alt="" />
+                    ) : (
+                      <span
+                        className="history-fallback history-initial"
+                        style={{ background: avatarTone(track.title) }}
+                        aria-hidden="true"
+                      >
+                        {initialOf(track.title)}
+                      </span>
+                    )}
+                    <span className="top-text">
+                      <strong title={cleanDisplayText(track.title)}>
+                        {cleanDisplayText(track.title)}
+                      </strong>
+                      {displayArtist(track.artist) && (
+                        <span className="muted">{displayArtist(track.artist)}</span>
+                      )}
+                      <span className="top-bar" aria-hidden="true">
+                        <i style={{ width: `${Math.max(8, Math.round((track.plays / max) * 100))}%` }} />
+                      </span>
+                    </span>
+                    <span
+                      className="top-plays"
+                      title={`${track.plays} ${track.plays === 1 ? 'reprodução' : 'reproduções'}`}
+                    >
+                      {track.plays}×
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
         </section>
 
         <aside className="side-stack">
@@ -1139,23 +1345,69 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
           />
         </aside>
       </div>
+      <div className="sticky-player" role="region" aria-label="Player">
+        <span className="sticky-cover" aria-hidden="true">
+          {resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl ? (
+            <img src={(resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl)!} alt="" />
+          ) : (
+            <StationCover name={now.radio.name} mini />
+          )}
+        </span>
+        <span className="sticky-text">
+          <strong>{now.radio.name}</strong>
+          <span>
+            {cleanDisplayText(now.title) || 'A tocar agora'}
+            {displayArtist(now.artist) ? ` · ${displayArtist(now.artist)}` : ''}
+          </span>
+        </span>
+        <span
+          className="listeners-pill sticky-listeners"
+          title={`${now.listeners} ouvintes agora`}
+          aria-label={`${now.listeners} ouvintes agora`}
+        >
+          <Icon name="ouvintes" /> {now.listeners}
+        </span>
+        <span className={now.isLive ? 'badge live sticky-badge' : 'badge autodj sticky-badge'}>
+          {now.isLive ? 'AO VIVO' : 'AutoDJ'}
+        </span>
+        <PlayButton playing={playing} onToggle={toggle} className="play-sticky" />
+        <span className="sticky-volume">
+          <VolumeControl
+            volume={volume}
+            onVolume={(value) => {
+              setVolume(value);
+              if (audioRef.current) audioRef.current.volume = value;
+            }}
+          />
+        </span>
+      </div>
     </div>
   );
 }
 
 function ChatMessageLine({ message, myName }: { message: ChatMessage; myName: string }) {
+  if (message.isSystem) {
+    // Mensagens do sistema: linha discreta, sem avatar nem etiqueta de cargo.
+    return (
+      <p className="chat-line system">
+        <span className="system-text">{cleanDisplayText(message.body)}</span>
+      </p>
+    );
+  }
   const mentioned =
     myName &&
     message.mentions.some((m) => m.toLowerCase() === myName.split(' ')[0].toLowerCase());
   const parts = message.body.split(/(@[\p{L}\p{N}_.-]+)/gu);
   return (
-    <p className={`chat-line${message.isSystem ? ' system' : ''}${mentioned ? ' mentioned' : ''}`}>
-      <span className="avatar" style={{ background: message.avatarColor }}>
+    <p className={`chat-line${mentioned ? ' mentioned' : ''}`}>
+      <span className="avatar" style={{ background: avatarTone(message.authorName) }} aria-hidden="true">
         {message.authorName.slice(0, 2).toUpperCase()}
       </span>
       <span className="chat-bubble">
-        <strong style={{ color: ROLE_COLORS[message.authorRole] }}>{message.authorName}</strong>{' '}
-        <span className="muted small">({ROLE_LABEL[message.authorRole]})</span>{' '}
+        <strong className={`chat-author role-${message.authorRole}`}>{message.authorName}</strong>{' '}
+        {message.authorRole !== 'ouvinte' && message.authorRole !== 'convidado' && (
+          <span className="muted small">({ROLE_LABEL[message.authorRole]}) </span>
+        )}
         {parts.map((part, i) =>
           part.startsWith('@') ? (
             <mark key={i} className="mention">{part}</mark>
@@ -1205,29 +1457,44 @@ function ChatBox({
     <section className="panel-card chat">
       <h2>{heading}</h2>
       {!chatEnabled ? (
-        <p className="muted">O chat está desligado nesta rádio.</p>
+        <p className="muted empty-state">
+          O chat está desligado nesta rádio. A emissão continua — usa os pedidos
+          ou volta mais tarde para conversar com a sala.
+        </p>
       ) : (
         <>
           <div className="presence">
             <span className="muted small">Na sala ({realtime.presence.length}):</span>{' '}
             {realtime.presence.map((person) => (
               <span key={`${person.userId ?? person.name}`} className="presence-chip">
-                <span className="avatar small-avatar" style={{ background: person.avatarColor }}>
+                <span className="avatar small-avatar" style={{ background: avatarTone(person.name) }} aria-hidden="true">
                   {person.name.slice(0, 2).toUpperCase()}
                 </span>
-                <span style={{ color: ROLE_COLORS[person.role] }}>{person.name}</span>
+                <span className={`chat-author role-${person.role}`}>{person.name}</span>
               </span>
             ))}
           </div>
           <div className="chat-messages" ref={listRef}>
-            {realtime.messages.length === 0 && <p className="muted">Sê o primeiro a falar!</p>}
-            {realtime.messages.map((message) => (
-              <ChatMessageLine
-                key={message.id}
-                message={message}
-                myName={realtime.you?.name ?? name}
-              />
-            ))}
+            {realtime.messages.length === 0 && (
+              <p className="muted empty-state">A sala está a aquecer. Sê o primeiro a falar!</p>
+            )}
+            {realtime.messages
+              .filter(
+                (message, i, all) =>
+                  !(
+                    message.isSystem &&
+                    i > 0 &&
+                    all[i - 1].isSystem &&
+                    all[i - 1].body === message.body
+                  ),
+              )
+              .map((message) => (
+                <ChatMessageLine
+                  key={message.id}
+                  message={message}
+                  myName={realtime.you?.name ?? name}
+                />
+              ))}
           </div>
           {realtime.error && <p className="error small">{realtime.error}</p>}
           {showEmojis && (
@@ -1336,7 +1603,10 @@ function RequestBox({
     <section className="panel-card">
       <h2>{heading}</h2>
       {!requestsEnabled ? (
-        <p className="muted">Os pedidos estão desligados nesta rádio.</p>
+        <p className="muted empty-state">
+          Os pedidos estão desligados nesta rádio neste momento. O AutoDJ e o
+          locutor mantêm a emissão — tenta outra vez mais tarde.
+        </p>
       ) : (
         <form onSubmit={submit} className="stack-form">
           <input
@@ -1355,16 +1625,30 @@ function RequestBox({
                   {resolveCoverUrl(track.coverUrl) ? (
                     <img src={resolveCoverUrl(track.coverUrl)!} alt="" />
                   ) : (
-                    <span className="history-fallback"><Icon name="disco" /></span>
+                    <span
+                      className="history-fallback history-initial"
+                      style={{ background: avatarTone(track.title) }}
+                      aria-hidden="true"
+                    >
+                      {initialOf(track.title)}
+                    </span>
                   )}
-                  <span>
-                    <strong>{track.title}</strong>
-                    <span className="muted"> · {track.artist}</span>
+                  <span className="history-text">
+                    <strong>{cleanDisplayText(track.title)}</strong>
+                    {displayArtist(track.artist) && (
+                      <span className="muted"> · {displayArtist(track.artist)}</span>
+                    )}
                   </span>
                 </button>
               </li>
             ))}
-            {results.length === 0 && <li className="muted small">Sem músicas na biblioteca ainda.</li>}
+            {results.length === 0 && (
+              <li className="muted small empty-state">
+                {query.trim()
+                  ? `Nada encontrado para “${query.trim()}”. Tenta outro artista ou título.`
+                  : 'A biblioteca ainda está vazia — quando a rádio carregar músicas, podes pedi-las aqui.'}
+              </li>
+            )}
           </ul>
           <input
             placeholder="Dedicatória (opcional)"
@@ -1378,8 +1662,11 @@ function RequestBox({
           {error && <p className="error small">{error}</p>}
           {notice && <p className="notice small">{notice}</p>}
           <button className="primary" type="submit" disabled={!selected}>
-            {selected ? `Pedir “${selected.title}”` : 'Escolhe uma música'}
+            {selected ? `Pedir “${cleanDisplayText(selected.title)}”` : 'Escolhe uma música acima'}
           </button>
+          {!selected && results.length > 0 && (
+            <p className="muted small">Toca numa música da lista para a selecionar e enviar o pedido.</p>
+          )}
         </form>
       )}
       {active.length > 0 && (
@@ -1389,9 +1676,12 @@ function RequestBox({
             {active.map((request) => (
               <li key={request.id}>
                 <span>
-                  <strong>{request.trackTitle ?? 'Pedido'}</strong>
+                  <strong>{cleanDisplayText(request.trackTitle) || 'Pedido'}</strong>
                   <span className="muted">
-                    {' '}· {request.trackArtist} · pedido por {request.requestedBy}
+                    {displayArtist(request.trackArtist)
+                      ? ` · ${displayArtist(request.trackArtist)}`
+                      : ''}{' '}
+                    · pedido por {request.requestedBy}
                   </span>
                 </span>
                 <span className="badge autodj">{REQUEST_STATUS_LABEL[request.status]}</span>
