@@ -61,6 +61,21 @@ const PAGE_TEMPLATE_OPTIONS: { id: PageTemplate; name: string; description: stri
     name: 'Revista',
     description: 'Editorial a preto e branco, com serifas clássicas e colunas de jornal.',
   },
+  {
+    id: 'pop',
+    name: 'Pop',
+    description: 'Para rádios pop/jovens: app de música escura, capa grande e um acento.',
+  },
+  {
+    id: 'dance',
+    name: 'Dance',
+    description: 'Para rádios dance/clube: noite com glow ciano/magenta e waveform.',
+  },
+  {
+    id: 'noticias',
+    name: 'Notícias',
+    description: 'Para rádios de notícias/talk: portal claro, faixa ao vivo e grelha.',
+  },
 ];
 
 /** Mini-mockup estrutural de cada modelo, no espírito da sua identidade. */
@@ -104,6 +119,34 @@ function TemplateMock({ id }: { id: PageTemplate }) {
             <i /><i /><i />
           </span>
           <span className="mock-line" />
+        </>
+      )}
+      {id === 'pop' && (
+        <>
+          <span className="mock-pop-cover" />
+          <span className="mock-pop-eyebrow">RÁDIO</span>
+          <span className="mock-line wide" />
+          <span className="mock-line" />
+          <span className="mock-play mock-pop-play">▶</span>
+          <span className="mock-pop-pill" />
+        </>
+      )}
+      {id === 'dance' && (
+        <>
+          <span className="mock-dance-wave">
+            <i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i />
+          </span>
+          <span className="mock-line wide" />
+          <span className="mock-play mock-dance-play">▶</span>
+        </>
+      )}
+      {id === 'noticias' && (
+        <>
+          <span className="mock-news-masthead">A Rádio</span>
+          <span className="mock-news-bar">AO VIVO · A seguir: o programa da tarde</span>
+          <span className="mock-news-cards">
+            <i /><i /><i />
+          </span>
         </>
       )}
     </span>

@@ -8,6 +8,7 @@ import { hashPassword } from '../src/auth.js';
 import { loadConfig, type Config } from '../src/config.js';
 import {
   Orchestrator,
+  applyMetadata,
   type ProcessExecutor,
   type ProcessHandle,
   type RequestPusher,
@@ -335,6 +336,29 @@ describe('now-playing real', () => {
     // Mesma música outra vez: sem duplicar histórico.
     await orchestrator.pollIcecastOnce();
     expect(await store.listPlayHistory(radio.id, 10)).toHaveLength(1);
+
+    // Webhook do Liquidsoap a anunciar a mesma faixa (artista vazio) e
+    // polling outra vez: continua uma só entrada no histórico.
+    await applyMetadata(store, 'radio-poll', {
+      event: 'metadata',
+      title: 'Maré Alta',
+      artist: '',
+    });
+    await orchestrator.pollIcecastOnce();
+    expect(await store.listPlayHistory(radio.id, 10)).toHaveLength(1);
+
+    // Faixa nova pelo webhook regista; repetição imediata não duplica.
+    await applyMetadata(store, 'radio-poll', {
+      event: 'metadata',
+      title: 'Outra Maré',
+      artist: 'Os Testes',
+    });
+    await applyMetadata(store, 'radio-poll', {
+      event: 'metadata',
+      title: 'outra maré',
+      artist: 'os testes',
+    });
+    expect(await store.listPlayHistory(radio.id, 10)).toHaveLength(2);
 
     // Icecast em baixo: mantém valores, não rebenta.
     icecastFails = true;

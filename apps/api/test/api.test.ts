@@ -177,6 +177,20 @@ describe('público: a tocar agora, pedidos e chat', () => {
     const now = await app.inject({ method: 'GET', url: '/public/radios/radio-demo/now-playing' });
     expect(JSON.parse(now.body).pageTemplate).toBe('neon');
 
+    // Modelos novos (pop/dance/noticias) também guardam e aparecem no público.
+    for (const template of ['pop', 'dance', 'noticias']) {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/radios/${demo.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { settings: { pageTemplate: template } },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).radio.settings.pageTemplate).toBe(template);
+      const pub = await app.inject({ method: 'GET', url: '/public/radios/radio-demo/now-playing' });
+      expect(JSON.parse(pub.body).pageTemplate).toBe(template);
+    }
+
     const invalid = await app.inject({
       method: 'PATCH',
       url: `/radios/${demo.id}`,
