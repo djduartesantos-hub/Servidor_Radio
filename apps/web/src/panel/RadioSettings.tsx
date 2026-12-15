@@ -31,35 +31,82 @@ const TIMEZONES = [
 ];
 
 const STATE_LABEL: Record<RadioStreamStatus['state'], string> = {
-  stopped: '⏹ Parado',
-  starting: '🟡 A arrancar…',
-  running: '🟢 No ar',
-  restarting: '🟡 A reiniciar…',
-  error: '🔴 Erro',
+  stopped: 'Parado',
+  starting: 'A arrancar…',
+  running: 'No ar',
+  restarting: 'A reiniciar…',
+  error: 'Erro',
 };
 
 const PAGE_TEMPLATE_OPTIONS: { id: PageTemplate; name: string; description: string }[] = [
   {
     id: 'imersivo',
-    name: 'Imersivo',
-    description: 'Capa desfocada em fundo, disco de vinil e vidro — o visual atual.',
+    name: 'Estúdio',
+    description: 'Mesa de mistura broadcast: sinal ON AIR vermelho, VU meters e faders.',
   },
   {
     id: 'classico',
-    name: 'Clássico',
-    description: 'Rádio tradicional profissional: cabeçalho, capa centrada e colunas limpas.',
+    name: 'Frequência',
+    description: 'Sintonizador FM analógico em creme e tinta, com escala de 87,5 a 108 MHz.',
   },
   {
     id: 'neon',
-    name: 'Neon',
-    description: 'Clube noturno: preto, neons ciano/magenta e equalizador em destaque.',
+    name: 'Palco',
+    description: 'Cartaz de concerto: blocos sólidos de cor e tipografia gigante.',
   },
   {
     id: 'claro',
-    name: 'Claro',
-    description: 'Minimalista claro: fundo branco, cartões suaves e acentos na cor da rádio.',
+    name: 'Revista',
+    description: 'Editorial a preto e branco, com serifas clássicas e colunas de jornal.',
   },
 ];
+
+/** Mini-mockup estrutural de cada modelo, no espírito da sua identidade. */
+function TemplateMock({ id }: { id: PageTemplate }) {
+  return (
+    <span className={`template-mock mock-${id}`} aria-hidden="true">
+      {id === 'imersivo' && (
+        <>
+          <span className="mock-onair">ON AIR</span>
+          <span className="mock-vu">
+            <i /><i /><i /><i /><i /><i /><i /><i />
+          </span>
+          <span className="mock-faders">
+            <i /><i /><i />
+          </span>
+          <span className="mock-play">▶</span>
+        </>
+      )}
+      {id === 'classico' && (
+        <>
+          <span className="mock-dial">
+            <span className="mock-needle" />
+            <span className="mock-scale">88 92 96 100 104 108</span>
+          </span>
+          <span className="mock-knob" />
+          <span className="mock-line wide" />
+        </>
+      )}
+      {id === 'neon' && (
+        <>
+          <span className="mock-poster">AO VIVO</span>
+          <span className="mock-ticker">MÚSICA • RÁDIO • MÚSICA • RÁDIO • MÚSICA • RÁDIO •</span>
+          <span className="mock-block" />
+        </>
+      )}
+      {id === 'claro' && (
+        <>
+          <span className="mock-masthead">A Rádio</span>
+          <span className="mock-rule" />
+          <span className="mock-cols">
+            <i /><i /><i />
+          </span>
+          <span className="mock-line" />
+        </>
+      )}
+    </span>
+  );
+}
 
 interface FormState {
   name: string;
@@ -168,7 +215,7 @@ export default function RadioSettings({
           pageTemplate: form.pageTemplate,
         },
       });
-      setNotice('Configuração guardada. ✅');
+      setNotice('Configuração guardada.');
       await onRadioChanged();
       await loadStream();
     } catch (err) {
@@ -186,7 +233,7 @@ export default function RadioSettings({
       if (action === 'skip') {
         const res = await api.streamSkip(radio.id);
         setStream(res.stream);
-        setNotice('Música saltada. ⏭️');
+        setNotice('Música saltada.');
       } else {
         const res = await api.streamAction(radio.id, action);
         setStream(res.stream);
@@ -212,7 +259,7 @@ export default function RadioSettings({
 
   return (
     <section className="panel-card">
-      <h2>⚙️ Configuração — {radio.name}</h2>
+      <h2>Configuração — {radio.name}</h2>
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
 
@@ -310,7 +357,7 @@ export default function RadioSettings({
           aplicar. Modelo ativo agora:{' '}
           <strong>
             {PAGE_TEMPLATE_OPTIONS.find((t) => t.id === (radio.settings.pageTemplate ?? 'imersivo'))
-              ?.name ?? 'Imersivo'}
+              ?.name ?? 'Estúdio'}
           </strong>
           .
         </p>
@@ -330,16 +377,7 @@ export default function RadioSettings({
                   aria-checked={selected}
                   onClick={() => set('pageTemplate', option.id)}
                 >
-                  <span className={`template-mock mock-${option.id}`} aria-hidden="true">
-                    <span className="mock-bar" />
-                    <span className="mock-cover" />
-                    <span className="mock-line wide" />
-                    <span className="mock-line" />
-                    <span className="mock-eq">
-                      <i /><i /><i /><i /><i /><i /><i />
-                    </span>
-                    <span className="mock-play">▶</span>
-                  </span>
+                  <TemplateMock id={option.id} />
                   <span className="template-name">
                     {option.name}
                     {active && <span className="badge autodj">ativo</span>}
@@ -353,7 +391,7 @@ export default function RadioSettings({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  👁️ Ver preview
+                  Ver preview
                 </a>
               </div>
             );
@@ -444,9 +482,9 @@ export default function RadioSettings({
         <p className="stream-state">
           {stream ? STATE_LABEL[stream.state] : 'Estado desconhecido'}
           {stream?.lastError ? ` · ${stream.lastError}` : ''}
-          {(stream?.isLive ?? radio.isLive) ? ` · 🎙️ ${radio.liveDjName ?? 'Locutor'} ao vivo` : ''}
+          {(stream?.isLive ?? radio.isLive) ? ` · ${radio.liveDjName ?? 'Locutor'} ao vivo` : ''}
           {(stream?.currentTitle ?? radio.currentTitle)
-            ? ` · ♫ ${(stream?.currentArtist ?? radio.currentArtist) ? `${stream?.currentArtist ?? radio.currentArtist} — ` : ''}${stream?.currentTitle ?? radio.currentTitle}`
+            ? ` · ${(stream?.currentArtist ?? radio.currentArtist) ? `${stream?.currentArtist ?? radio.currentArtist} — ` : ''}${stream?.currentTitle ?? radio.currentTitle}`
             : ''}
         </p>
         <div className="stream-buttons">

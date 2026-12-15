@@ -64,7 +64,7 @@ export default function PrivateMessages({
   if (!hasToken) {
     return (
       <section className="panel-card">
-        <h2>✉️ Mensagens privadas</h2>
+        <h2>Mensagens privadas</h2>
         <p className="muted">Entra na tua conta para enviar e receber mensagens privadas.</p>
       </section>
     );
@@ -84,7 +84,7 @@ export default function PrivateMessages({
 
   return (
     <section className="panel-card">
-      <h2>✉️ Mensagens privadas{unread ? ` (${unread} por ler)` : ''}</h2>
+      <h2>Mensagens privadas{unread ? ` (${unread} por ler)` : ''}</h2>
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
       <div className="form-grid">
@@ -128,7 +128,7 @@ export default function PrivateMessages({
       {otherId && (
         <>
           <div className="chat-messages">
-            {thread.length === 0 && <p className="muted">Sem mensagens ainda. Diz olá 👋</p>}
+            {thread.length === 0 && <p className="muted">Sem mensagens ainda. Diz olá.</p>}
             {thread.map((message) => (
               <p key={message.id} className="chat-line">
                 <span>

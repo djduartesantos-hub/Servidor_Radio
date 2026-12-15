@@ -62,7 +62,7 @@ export default function Library({ radio }: { radio: Radio }) {
 
   return (
     <section className="panel-card">
-      <h2>♫ Biblioteca — {radio.name}</h2>
+      <h2>Biblioteca — {radio.name}</h2>
       {usage && (
         <div className="usage">
           <div className="usage-bar">
@@ -70,7 +70,7 @@ export default function Library({ radio }: { radio: Radio }) {
           </div>
           <span className="muted small">
             {formatMb(usage.usedBytes)} de {formatMb(usage.quotaBytes)} · {usage.trackCount} faixa(s)
-            {duplicates > 0 && ` · ⚠ ${duplicates} duplicada(s)`}
+            {duplicates > 0 && ` · ${duplicates} duplicada(s)`}
           </span>
         </div>
       )}
@@ -153,12 +153,12 @@ export default function Library({ radio }: { radio: Radio }) {
                     {resolveCoverUrl(track.coverUrl) ? (
                       <img className="track-cover" src={resolveCoverUrl(track.coverUrl)!} alt="" />
                     ) : (
-                      <span className="track-cover fallback">🎵</span>
+                      <span className="track-cover fallback">♫</span>
                     )}
                   </td>
                   <td>
                     {track.title}
-                    {track.isDuplicate && <span className="badge-duplicate">⚠ duplicado</span>}
+                    {track.isDuplicate && <span className="badge-duplicate">duplicado</span>}
                   </td>
                   <td>{track.artist}</td>
                   <td className="muted">{track.album ?? '—'}</td>

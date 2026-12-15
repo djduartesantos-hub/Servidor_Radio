@@ -13,17 +13,17 @@ export const eur = (cents: number) => `${(cents / 100).toFixed(2).replace('.', '
 const date = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('pt-PT') : '—');
 
 const SUB_STATUS: Record<Subscription['status'], string> = {
-  trial: '🟡 experimental',
-  active: '🟢 ativa',
-  past_due: '🟠 em atraso (graça)',
-  suspended: '🔴 suspensa',
-  cancelled: '⚪ cancelada',
+  trial: 'experimental',
+  active: 'ativa',
+  past_due: 'em atraso (graça)',
+  suspended: 'suspensa',
+  cancelled: 'cancelada',
 };
 const INVOICE_STATUS: Record<Invoice['status'], string> = {
-  pending: '⏳ pendente',
-  paid: '✅ paga',
-  overdue: '🔴 vencida',
-  void: '⚪ anulada',
+  pending: 'pendente',
+  paid: 'paga',
+  overdue: 'vencida',
+  void: 'anulada',
 };
 
 /**
@@ -97,9 +97,9 @@ export default function Commercial({ user }: { user: User }) {
       {notice && <p className="notice">{notice}</p>}
 
       <section className="panel-card">
-        <h2>💳 O meu plano</h2>
+        <h2>O meu plano</h2>
         {overview?.reminders.map((reminder, i) => (
-          <p key={i} className="notice">⚠️ {reminder.message}</p>
+          <p key={i} className="notice">{reminder.message}</p>
         ))}
         {overview?.plan ? (
           <p>
@@ -196,7 +196,7 @@ export default function Commercial({ user }: { user: User }) {
       </section>
 
       <section className="panel-card">
-        <h2>🧾 Faturas {isSeller ? '(as minhas e as que vendi)' : ''}</h2>
+        <h2>Faturas {isSeller ? '(as minhas e as que vendi)' : ''}</h2>
         {invoices.length === 0 ? (
           <p className="muted">Sem faturas.</p>
         ) : (
@@ -237,7 +237,7 @@ export default function Commercial({ user }: { user: User }) {
 
       {isSeller && (
         <section className="panel-card">
-          <h2>📦 Planos</h2>
+          <h2>Planos</h2>
           <ul className="request-list">
             {plans.map((plan) => (
               <li key={plan.id}>
@@ -332,7 +332,7 @@ export default function Commercial({ user }: { user: User }) {
 
       {user.role === 'revendedor' && (
         <section className="panel-card">
-          <h2>🤝 Os meus clientes</h2>
+          <h2>Os meus clientes</h2>
           {usage && (
             <p className="muted">
               Teto: {usage.clients}/{usage.maxClients} clientes · {usage.radiosSold}/
@@ -361,7 +361,7 @@ export default function Commercial({ user }: { user: User }) {
 
       {user.role === 'admin' && (
         <section className="panel-card">
-          <h2>👥 Utilizadores e revendedores</h2>
+          <h2>Utilizadores e revendedores</h2>
           <table className="data-table">
             <thead><tr><th>Nome</th><th>Email</th><th>Papel</th><th>Override quotas</th><th /></tr></thead>
             <tbody>

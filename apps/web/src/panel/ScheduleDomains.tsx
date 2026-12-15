@@ -50,7 +50,7 @@ export function Schedule({ radio }: { radio: Radio }) {
     <div className="stack">
       {error && <p className="error">{error}</p>}
       <section className="panel-card">
-        <h2>🗓️ Grelha de programas — {radio.name}</h2>
+        <h2>Grelha de programas — {radio.name}</h2>
         <p className="muted">
           Agora: <strong>{now ? `${now.title} (${now.startTime}–${now.endTime})` : 'AutoDJ predefinido'}</strong>
           {next && <> · A seguir: <strong>{next.title}</strong> ({DAYS[next.dayOfWeek]} {next.startTime})</>}
@@ -73,10 +73,10 @@ export function Schedule({ radio }: { radio: Radio }) {
                         </span>{' '}
                         <strong>{programme.title}</strong>
                         {programme.djId && (
-                          <> · 🎙️ {djs.find((d) => d.id === programme.djId)?.displayName ?? 'locutor'}</>
+                          <> · {djs.find((d) => d.id === programme.djId)?.displayName ?? 'locutor'}</>
                         )}
                         {programme.playlistId && (
-                          <> · ♫ {playlists.find((p) => p.id === programme.playlistId)?.name ?? 'playlist'}</>
+                          <> · {playlists.find((p) => p.id === programme.playlistId)?.name ?? 'playlist'}</>
                         )}
                       </span>
                       <span className="row-actions">
@@ -175,7 +175,7 @@ export function Domains({ radio }: { radio: Radio }) {
     <div className="stack">
       {error && <p className="error">{error}</p>}
       <section className="panel-card">
-        <h2>🌐 Domínio próprio — {radio.name}</h2>
+        <h2>Domínio próprio — {radio.name}</h2>
         <p className="muted">
           Com o domínio verificado, a página pública e o stream respondem pelo teu domínio
           (ex.: radio.aminhaempresa.pt). Requer plano com domínio próprio, registo DNS
@@ -189,7 +189,7 @@ export function Domains({ radio }: { radio: Radio }) {
               <li key={entry.id}>
                 <span className="request-main">
                   <strong>{entry.domain}</strong> —{' '}
-                  {entry.status === 'verified' ? '✅ verificado' : '⏳ por verificar'}
+                  {entry.status === 'verified' ? (<><span className="status-dot ok" aria-hidden="true" /> verificado</>) : (<><span className="status-dot warn" aria-hidden="true" /> por verificar</>)}
                   <span className="muted small">
                     {' '}· TXT <code>_servidor-radio.{entry.domain}</code> ={' '}
                     <code>{entry.verificationToken}</code>

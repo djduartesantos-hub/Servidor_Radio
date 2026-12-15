@@ -53,7 +53,7 @@ export default function Djs({
 
   return (
     <section className="panel-card">
-      <h2>🎙 Locutores — {radio.name}</h2>
+      <h2>Locutores — {radio.name}</h2>
       <p className="muted small">
         Cada locutor liga ao harbor com o seu utilizador e password. Fora da janela de horário
         (fuso {radio.timezone}) a ligação é recusada, salvo se permitires abaixo. Sem janelas
@@ -102,7 +102,7 @@ export default function Djs({
                   <td className="muted">
                     {dj.schedules.length ? dj.schedules.map(formatWindow).join(' · ') : 'sem restrição'}
                   </td>
-                  <td>{dj.active ? '🟢 ativo' : '⚪ desativado'}</td>
+                  <td><span className={`status-dot ${dj.active ? 'ok' : 'off'}`} aria-hidden="true" /> {dj.active ? 'ativo' : 'desativado'}</td>
                   <td className="row-actions">
                     <button onClick={() => void copyConnection(dj)}>Copiar ligação</button>
                     <button

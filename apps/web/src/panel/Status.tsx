@@ -3,11 +3,11 @@ import type { HealthReport } from '@servidor-radio/shared';
 import { api } from '../api';
 
 const STATE_LABEL: Record<string, string> = {
-  running: '🟢 No ar',
-  starting: '🟡 A arrancar',
-  restarting: '🟡 A reiniciar',
-  stopped: '⚪ Parado',
-  error: '🔴 Erro',
+  running: 'No ar',
+  starting: 'A arrancar',
+  restarting: 'A reiniciar',
+  stopped: 'Parado',
+  error: 'Erro',
 };
 
 const fmtUptime = (seconds: number) => {
@@ -52,11 +52,11 @@ export default function Status() {
     <div className="stack">
       {health.alerts.length > 0 && (
         <section className="panel-card alerts" aria-label="Alertas">
-          <h3>⚠️ Alertas</h3>
+          <h3>Alertas</h3>
           <ul>
             {health.alerts.map((alert, i) => (
               <li key={i} className={alert.level === 'error' ? 'error' : 'warn'}>
-                {alert.level === 'error' ? '🔴' : '🟡'} {alert.message}
+                <span className={`status-dot ${alert.level === 'error' ? 'bad' : 'warn'}`} aria-hidden="true" /> {alert.message}
               </li>
             ))}
           </ul>
@@ -66,22 +66,26 @@ export default function Status() {
       <section className="stats">
         <div className="stat">
           <span>Estado geral</span>
-          <strong>{health.status === 'ok' ? '🟢 OK' : '🟡 Degradado'}</strong>
+          <strong><span className={`status-dot ${health.status === 'ok' ? 'ok' : 'warn'}`} aria-hidden="true" /> {health.status === 'ok' ? 'OK' : 'Degradado'}</strong>
           <span className="muted small">uptime {fmtUptime(health.uptimeSeconds)}</span>
         </div>
         <div className="stat">
           <span>Base de dados</span>
-          <strong>{health.database.ok ? '🟢 A responder' : '🔴 Sem resposta'}</strong>
+          <strong><span className={`status-dot ${health.database.ok ? 'ok' : 'bad'}`} aria-hidden="true" /> {health.database.ok ? 'A responder' : 'Sem resposta'}</strong>
           <span className="muted small">{health.api.store} · Node {health.api.nodeVersion}</span>
         </div>
         <div className="stat">
           <span>Icecast</span>
           <strong>
+            <span
+              className={`status-dot ${!health.icecast.enabled ? 'off' : health.icecast.running ? 'ok' : 'bad'}`}
+              aria-hidden="true"
+            />{' '}
             {!health.icecast.enabled
-              ? '⚪ Desativado'
+              ? 'Desativado'
               : health.icecast.running
-                ? '🟢 A correr'
-                : '🔴 Parado'}
+                ? 'A correr'
+                : 'Parado'}
           </strong>
           <span className="muted small">
             {health.icecast.pid ? `pid ${health.icecast.pid} · ` : ''}
@@ -148,7 +152,7 @@ export default function Status() {
           <ul className="event-list">
             {health.recentEvents.map((event) => (
               <li key={event.id}>
-                <span aria-hidden>{event.level === 'error' ? '🔴' : event.level === 'warn' ? '🟡' : 'ℹ️'}</span>
+                <span className={`status-dot ${event.level === 'error' ? 'bad' : event.level === 'warn' ? 'warn' : 'off'}`} aria-hidden="true" />
                 <span className="muted small">
                   {new Date(event.createdAt).toLocaleString('pt-PT')}
                 </span>

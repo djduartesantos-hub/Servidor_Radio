@@ -138,7 +138,7 @@ export default function Stats({ radio, isAdmin }: { radio: Radio | null; isAdmin
             aria-pressed={scope === 'global'}
             onClick={() => setScope(scope === 'global' ? 'radio' : 'global')}
           >
-            🌍 Todas as rádios
+            Todas as rádios
           </button>
         )}
         <span className="spacer" />
@@ -186,7 +186,7 @@ export default function Stats({ radio, isAdmin }: { radio: Radio | null; isAdmin
 
           <div className="two-col">
             <TopList
-              title="🎵 Músicas mais tocadas"
+              title="Músicas mais tocadas"
               empty="Ainda nada tocou neste período."
               rows={stats.topTracks.map((t) => ({
                 label: `${t.artist} — ${t.title}`,
@@ -194,12 +194,12 @@ export default function Stats({ radio, isAdmin }: { radio: Radio | null; isAdmin
               }))}
             />
             <TopList
-              title="🎤 Artistas mais tocados"
+              title="Artistas mais tocados"
               empty="Ainda nada tocou neste período."
               rows={stats.topArtists.map((a) => ({ label: a.artist, value: `${a.plays}×` }))}
             />
             <TopList
-              title="✉ Mais pedidas"
+              title="Mais pedidas"
               empty="Sem pedidos neste período."
               rows={stats.mostRequested.map((t) => ({
                 label: `${t.artist} — ${t.title}`,
@@ -207,7 +207,7 @@ export default function Stats({ radio, isAdmin }: { radio: Radio | null; isAdmin
               }))}
             />
             <TopList
-              title="🎙 Horas de locutor"
+              title="Horas de locutor"
               empty="Sem emissões de locutores neste período."
               rows={stats.djHours.map((d) => ({
                 label: `${d.displayName} (${d.sessions} emissão(ões))`,

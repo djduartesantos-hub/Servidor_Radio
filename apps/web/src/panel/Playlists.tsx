@@ -56,7 +56,7 @@ export default function Playlists({ radio }: { radio: Radio }) {
 
   return (
     <section className="panel-card">
-      <h2>☰ Playlists e rotação — {radio.name}</h2>
+      <h2>Playlists e rotação — {radio.name}</h2>
       <p className="muted small">
         A playlist <strong>predefinida</strong> é a rotação do AutoDJ. Sem playlist predefinida,
         o AutoDJ toca toda a biblioteca em shuffle. Mudanças entram sem derrubar ouvintes.
@@ -94,7 +94,7 @@ export default function Playlists({ radio }: { radio: Radio }) {
               >
                 {playlist.name}
                 {playlist.isDefault && ' ★'}
-                {playlist.isJingles && ' 🔔'}
+                {playlist.isJingles && ' (jingles)'}
                 <span className="muted"> ({playlist.tracks.length})</span>
               </button>
             ))}
@@ -177,7 +177,7 @@ function PlaylistEditor({
         <strong>
           {playlist.name}
           {playlist.isDefault && <span className="badge autodj"> ★ predefinida</span>}
-          {playlist.isJingles && <span className="badge">🔔 jingles</span>}
+          {playlist.isJingles && <span className="badge">jingles</span>}
         </strong>
         <span className="row-actions">
           {!playlist.isDefault && !playlist.isJingles && (
@@ -348,7 +348,7 @@ function PlaylistEditor({
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
-                      {p.isJingles ? ' 🔔' : ''}
+                      {p.isJingles ? ' (jingles)' : ''}
                     </option>
                   ))}
               </select>

@@ -11,12 +11,12 @@ import type {
 import { api } from '../api';
 
 const REQUEST_STATUS: Record<SongRequest['status'], string> = {
-  pending: '⏳ Pendente',
-  queued: '🎵 Na fila',
-  playing: '▶️ A tocar',
-  played: '✅ Tocado',
-  rejected: '🚫 Recusado',
-  expired: '⌛ Expirado',
+  pending: 'Pendente',
+  queued: 'Na fila',
+  playing: '▶ A tocar',
+  played: 'Tocado',
+  rejected: 'Recusado',
+  expired: 'Expirado',
 };
 
 /** Painel de pedidos + moderação de chat + definições da rádio. */
@@ -97,7 +97,7 @@ export default function Community({
 
   return (
     <section className="panel-card">
-      <h2>{tab === 'pedidos' ? '✉ Pedidos musicais' : '💬 Chat e moderação'} — {radio.name}</h2>
+      <h2>{tab === 'pedidos' ? 'Pedidos musicais' : 'Chat e moderação'} — {radio.name}</h2>
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
 
@@ -384,7 +384,7 @@ export default function Community({
             {sanctions.map((sanction) => (
               <li key={sanction.id}>
                 <span className="request-main">
-                  <strong>{sanction.kind === 'mute' ? '🔇 Silêncio' : '🚫 Ban'}</strong>{' '}
+                  <strong>{sanction.kind === 'mute' ? 'Silêncio' : 'Ban'}</strong>{' '}
                   {sanction.name ?? sanction.userId ?? sanction.ip}
                   <span className="muted">
                     {sanction.reason ? ` · ${sanction.reason}` : ''}
