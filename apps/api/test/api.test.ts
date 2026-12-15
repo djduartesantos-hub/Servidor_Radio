@@ -156,6 +156,44 @@ describe('público: a tocar agora, pedidos e chat', () => {
     expect(body.radio.name).toBe('Rádio Demo');
   });
 
+  it('modelo da página pública guarda, aparece no now-playing e inválido é 400', async () => {
+    const list = await app.inject({
+      method: 'GET',
+      url: '/radios',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const demo = JSON.parse(list.body).radios.find((r: { slug: string }) => r.slug === 'radio-demo');
+    expect(demo.settings.pageTemplate).toBe('imersivo');
+
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: `/radios/${demo.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { settings: { pageTemplate: 'neon' } },
+    });
+    expect(patch.statusCode).toBe(200);
+    expect(JSON.parse(patch.body).radio.settings.pageTemplate).toBe('neon');
+
+    const now = await app.inject({ method: 'GET', url: '/public/radios/radio-demo/now-playing' });
+    expect(JSON.parse(now.body).pageTemplate).toBe('neon');
+
+    const invalid = await app.inject({
+      method: 'PATCH',
+      url: `/radios/${demo.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { settings: { pageTemplate: 'retro' } },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    // Repõe o modelo por omissão para os restantes testes.
+    await app.inject({
+      method: 'PATCH',
+      url: `/radios/${demo.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { settings: { pageTemplate: 'imersivo' } },
+    });
+  });
+
   it('rádio inexistente devolve 404', async () => {
     const res = await app.inject({ method: 'GET', url: '/public/radios/nao-existe/now-playing' });
     expect(res.statusCode).toBe(404);

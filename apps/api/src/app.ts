@@ -82,6 +82,7 @@ declare module 'fastify' {
 }
 
 const radioSettingsSchema = z.object({
+  pageTemplate: z.enum(['imersivo', 'classico', 'neon', 'claro']),
   chatEnabled: z.boolean(),
   chatAnnounceNowPlaying: z.boolean(),
   chatAnnounceRequests: z.boolean(),
@@ -361,6 +362,7 @@ export async function buildApp(
     chatEnabled: radio.settings.chatEnabled,
     requestsEnabled: radio.settings.requestsEnabled,
     requestsRequireAuth: radio.settings.requestsRequireAuth,
+    pageTemplate: radio.settings.pageTemplate ?? 'imersivo',
   });
 
   const requestsFor = async (radio: Radio): Promise<SongRequest[]> =>

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BITRATE_OPTIONS, type Radio, type RadioStreamStatus } from '@servidor-radio/shared';
+import {
+  BITRATE_OPTIONS,
+  type PageTemplate,
+  type Radio,
+  type RadioStreamStatus,
+} from '@servidor-radio/shared';
 import { api } from '../api';
 
 const TIMEZONES = [
@@ -33,6 +38,29 @@ const STATE_LABEL: Record<RadioStreamStatus['state'], string> = {
   error: '🔴 Erro',
 };
 
+const PAGE_TEMPLATE_OPTIONS: { id: PageTemplate; name: string; description: string }[] = [
+  {
+    id: 'imersivo',
+    name: 'Imersivo',
+    description: 'Capa desfocada em fundo, disco de vinil e vidro — o visual atual.',
+  },
+  {
+    id: 'classico',
+    name: 'Clássico',
+    description: 'Rádio tradicional profissional: cabeçalho, capa centrada e colunas limpas.',
+  },
+  {
+    id: 'neon',
+    name: 'Neon',
+    description: 'Clube noturno: preto, neons ciano/magenta e equalizador em destaque.',
+  },
+  {
+    id: 'claro',
+    name: 'Claro',
+    description: 'Minimalista claro: fundo branco, cartões suaves e acentos na cor da rádio.',
+  },
+];
+
 interface FormState {
   name: string;
   description: string;
@@ -50,6 +78,7 @@ interface FormState {
   chatAnnounceNowPlaying: boolean;
   chatAnnounceRequests: boolean;
   chatAllowLinks: boolean;
+  pageTemplate: PageTemplate;
 }
 
 const formFromRadio = (radio: Radio): FormState => ({
@@ -69,6 +98,7 @@ const formFromRadio = (radio: Radio): FormState => ({
   chatAnnounceNowPlaying: radio.settings.chatAnnounceNowPlaying,
   chatAnnounceRequests: radio.settings.chatAnnounceRequests,
   chatAllowLinks: radio.settings.chatAllowLinks,
+  pageTemplate: radio.settings.pageTemplate ?? 'imersivo',
 });
 
 export default function RadioSettings({
@@ -135,6 +165,7 @@ export default function RadioSettings({
           chatAnnounceNowPlaying: form.chatAnnounceNowPlaying,
           chatAnnounceRequests: form.chatAnnounceRequests,
           chatAllowLinks: form.chatAllowLinks,
+          pageTemplate: form.pageTemplate,
         },
       });
       setNotice('Configuração guardada. ✅');
@@ -270,6 +301,64 @@ export default function RadioSettings({
           Mudar nome ou bitrate reinicia só o AutoDJ desta rádio (os ouvintes reconectam);
           os restantes campos aplicam-se sem interrupção.
         </p>
+
+
+        <h3>Modelo da página pública</h3>
+        <p className="muted small">
+          Escolhe o visual da página dos ouvintes. Clica num modelo para o selecionar e guarda
+          com o botão abaixo; usa <strong>Ver preview</strong> para o veres ao vivo antes de
+          aplicar. Modelo ativo agora:{' '}
+          <strong>
+            {PAGE_TEMPLATE_OPTIONS.find((t) => t.id === (radio.settings.pageTemplate ?? 'imersivo'))
+              ?.name ?? 'Imersivo'}
+          </strong>
+          .
+        </p>
+        <div className="template-grid" role="radiogroup" aria-label="Modelo da página pública">
+          {PAGE_TEMPLATE_OPTIONS.map((option) => {
+            const selected = form.pageTemplate === option.id;
+            const active = (radio.settings.pageTemplate ?? 'imersivo') === option.id;
+            return (
+              <div
+                key={option.id}
+                className={`template-card${selected ? ' selected' : ''}`}
+              >
+                <button
+                  type="button"
+                  className="template-pick"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => set('pageTemplate', option.id)}
+                >
+                  <span className={`template-mock mock-${option.id}`} aria-hidden="true">
+                    <span className="mock-bar" />
+                    <span className="mock-cover" />
+                    <span className="mock-line wide" />
+                    <span className="mock-line" />
+                    <span className="mock-eq">
+                      <i /><i /><i /><i /><i /><i /><i />
+                    </span>
+                    <span className="mock-play">▶</span>
+                  </span>
+                  <span className="template-name">
+                    {option.name}
+                    {active && <span className="badge autodj">ativo</span>}
+                    {selected && !active && <span className="badge live">selecionado</span>}
+                  </span>
+                  <span className="template-desc">{option.description}</span>
+                </button>
+                <a
+                  className="template-preview-link"
+                  href={`/radio/${radio.slug}?preview=${option.id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  👁️ Ver preview
+                </a>
+              </div>
+            );
+          })}
+        </div>
 
         <h3>Chat e pedidos</h3>
         <div className="form-grid">

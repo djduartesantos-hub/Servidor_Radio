@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { PAGE_TEMPLATES, type PageTemplate } from '@servidor-radio/shared';
 import type {
   ChatMessage,
   ChatRole,
@@ -553,6 +554,13 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const realtime = useRadioRealtime(slug, name);
   const now = realtime.nowPlaying;
+  // ?preview=<modelo> força o tema só nesta visita (pré-visualização do
+  // dono antes de aplicar); valor inválido é ignorado.
+  const previewParam = new URLSearchParams(window.location.search).get('preview');
+  const previewTemplate = PAGE_TEMPLATES.includes(previewParam as PageTemplate)
+    ? (previewParam as PageTemplate)
+    : null;
+  const template: PageTemplate = previewTemplate ?? now?.pageTemplate ?? 'imersivo';
 
   // PWA: manifest por rádio + service worker (shell offline, sem stream).
   useEffect(() => {
@@ -650,13 +658,40 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
   }
 
   return (
-    <div className="public" style={{ ['--accent' as string]: now.radio.accentColor }}>
+    <div
+      className={`public template-${template}`}
+      data-template={template}
+      style={{ ['--accent' as string]: now.radio.accentColor }}
+    >
       <div className="public-backdrop" aria-hidden="true">
         {(resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl) && (
           <img src={resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl ?? undefined} alt="" />
         )}
       </div>
       <button className="ghost back" onClick={() => navigate('/')}>← Painel</button>
+      {previewTemplate && (
+        <p className="preview-banner" role="status">
+          👁️ Pré-visualização do modelo <strong>{previewTemplate}</strong> — ainda não está
+          aplicado a esta rádio.{' '}
+          <a href={`/radio/${slug}`}>Ver página atual</a>
+        </p>
+      )}
+      <header className="public-header">
+        <span className="public-logo" aria-hidden="true">
+          {now.radio.logoUrl ? (
+            <img src={now.radio.logoUrl} alt="" />
+          ) : (
+            <span>{now.radio.name.slice(0, 1).toUpperCase()}</span>
+          )}
+        </span>
+        <span className="public-header-text">
+          <strong>{now.radio.name}</strong>
+          {now.radio.description && <span>{now.radio.description}</span>}
+        </span>
+        <span className={now.isLive ? 'badge live' : 'badge autodj'}>
+          {now.isLive ? '● AO VIVO' : 'AutoDJ'}
+        </span>
+      </header>
       <div className="public-grid">
         <section className={`player-card${playing ? ' playing' : ''}`}>
           <div className="cover-wrap">
@@ -671,7 +706,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
           </div>
           <span className="cover-disc" aria-hidden="true" />
           </div>
-          <Equalizer bars={7} className={`player-eq${playing ? ' active' : ''}`} />
+          <Equalizer bars={template === 'neon' ? 17 : 7} className={`player-eq${playing ? ' active' : ''}`} />
           <span className={now.isLive ? 'badge live' : 'badge autodj'}>
             {now.isLive ? `● AO VIVO${now.djName ? ` · ${now.djName}` : ''}` : 'AutoDJ'}
           </span>
@@ -751,6 +786,12 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+          {history.length === 0 && (
+            <div className="history">
+              <h2>Últimas músicas</h2>
+              <p className="muted empty-state">🎵 O histórico aparece aqui quando as músicas começarem a tocar.</p>
             </div>
           )}
           {history.length > 0 && (
