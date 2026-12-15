@@ -22,6 +22,17 @@ import PrivateMessages from './panel/PrivateMessages';
 import RadioSettings from './panel/RadioSettings';
 import type { RadioStats } from '@servidor-radio/shared';
 
+/** Equalizador decorativo em CSS (barras animadas), sem imagens externas. */
+function Equalizer({ bars = 5, className = '' }: { bars?: number; className?: string }) {
+  return (
+    <span className={`equalizer ${className}`} aria-hidden="true">
+      {Array.from({ length: bars }, (_, i) => (
+        <span key={i} style={{ animationDelay: `${i * 0.13}s` }} />
+      ))}
+    </span>
+  );
+}
+
 function useRoute() {
   const [path, setPath] = useState(window.location.pathname);
   useEffect(() => {
@@ -121,7 +132,7 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
     <div className="layout">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-dot" /> Servidor_Radio
+          <span className="brand-dot" /> Servidor_Radio <Equalizer bars={4} className="brand-eq" />
         </div>
         <nav>
           {(
@@ -179,21 +190,24 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
         </header>
 
         <section className="stats">
-          <div className="stat"><span>Rádios</span><strong>{radios.length}</strong></div>
-          <div className="stat"><span>Em direto agora</span><strong>{liveCount}</strong></div>
-          <div className="stat"><span>Ouvintes</span><strong>{totalListeners}</strong></div>
-          <div className="stat"><span>Plano</span><strong>{user.maxRadios} rádio(s) · {user.maxBitrateKbps} kbps</strong></div>
+          <div className="stat stat-violet"><span className="stat-icon" aria-hidden="true">📻</span><span>Rádios</span><strong>{radios.length}</strong></div>
+          <div className="stat stat-live"><span className="stat-icon" aria-hidden="true">🔴</span><span>Em direto agora</span><strong>{liveCount}</strong></div>
+          <div className="stat stat-cyan"><span className="stat-icon" aria-hidden="true">🎧</span><span>Ouvintes</span><strong>{totalListeners}</strong></div>
+          <div className="stat stat-green"><span className="stat-icon" aria-hidden="true">💎</span><span>Plano</span><strong>{user.maxRadios} rádio(s) · {user.maxBitrateKbps} kbps</strong></div>
           {summary && (
             <>
-              <div className="stat">
+              <div className="stat stat-amber">
+                <span className="stat-icon" aria-hidden="true">📈</span>
                 <span>Pico de ouvintes (24h)</span>
                 <strong>{summary.peakListeners}</strong>
               </div>
-              <div className="stat">
+              <div className="stat stat-pink">
+                <span className="stat-icon" aria-hidden="true">⏱️</span>
                 <span>Horas ouvidas (24h)</span>
                 <strong>{String(summary.listeningHours).replace('.', ',')} h</strong>
               </div>
-              <div className="stat">
+              <div className="stat stat-blue">
+                <span className="stat-icon" aria-hidden="true">🎵</span>
                 <span>Músicas tocadas (24h)</span>
                 <strong>{summary.plays}</strong>
               </div>
@@ -248,11 +262,25 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
           {radios.length === 0 && <p className="muted">Ainda não tens rádios. Cria a primeira abaixo.</p>}
           <div className="radio-grid">
             {radios.map((radio) => (
-              <article key={radio.id} className="radio-card">
+              <article
+                key={radio.id}
+                className={`radio-card${radio.currentTitle ? ' on-air' : ''}`}
+                style={{ ['--radio-accent' as string]: radio.accentColor }}
+              >
                 <div className="radio-card-top" style={{ background: `linear-gradient(135deg, ${radio.accentColor}, #121212)` }}>
+                  {radio.currentCoverUrl || radio.logoUrl ? (
+                    <img
+                      className="radio-card-cover"
+                      src={resolveCoverUrl(radio.currentCoverUrl) ?? radio.logoUrl ?? undefined}
+                      alt=""
+                    />
+                  ) : (
+                    <span className="radio-card-art" aria-hidden="true">🎵</span>
+                  )}
                   <span className={radio.isLive ? 'badge live' : 'badge autodj'}>
                     {radio.isLive ? '● AO VIVO' : 'AutoDJ'}
                   </span>
+                  {radio.currentTitle && <Equalizer bars={5} className="card-eq" />}
                 </div>
                 <h3>{radio.name}</h3>
                 <p className="muted">{radio.description || 'Sem descrição'}</p>
@@ -386,8 +414,10 @@ function Login({ onDone }: { onDone: () => void }) {
     }
   };
   return (
-    <div className="center-screen">
+    <div className="center-screen login-hero">
+      <div className="login-orbs" aria-hidden="true"><span /><span /><span /></div>
       <form className="login-card" onSubmit={submit}>
+        <Equalizer bars={9} className="login-eq" />
         <div className="brand big"><span className="brand-dot" /> Servidor_Radio</div>
         <p className="muted">Painel multi-rádio — streaming, AutoDJ, locutores, chat e pedidos.</p>
         <label>
@@ -621,9 +651,15 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
 
   return (
     <div className="public" style={{ ['--accent' as string]: now.radio.accentColor }}>
+      <div className="public-backdrop" aria-hidden="true">
+        {(resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl) && (
+          <img src={resolveCoverUrl(now.coverUrl) ?? now.radio.logoUrl ?? undefined} alt="" />
+        )}
+      </div>
       <button className="ghost back" onClick={() => navigate('/')}>← Painel</button>
       <div className="public-grid">
-        <section className="player-card">
+        <section className={`player-card${playing ? ' playing' : ''}`}>
+          <div className="cover-wrap">
           <div className="cover">
             {resolveCoverUrl(now.coverUrl) ? (
               <img src={resolveCoverUrl(now.coverUrl)!} alt="Capa" />
@@ -633,6 +669,9 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
               <span className="cover-fallback">🎵</span>
             )}
           </div>
+          <span className="cover-disc" aria-hidden="true" />
+          </div>
+          <Equalizer bars={7} className={`player-eq${playing ? ' active' : ''}`} />
           <span className={now.isLive ? 'badge live' : 'badge autodj'}>
             {now.isLive ? `● AO VIVO${now.djName ? ` · ${now.djName}` : ''}` : 'AutoDJ'}
           </span>
@@ -646,6 +685,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             <button className="play" onClick={toggle} aria-label={playing ? 'Parar' : 'Ouvir'}>
               {playing ? '⏸' : '▶'}
             </button>
+            <span className="volume-icon" aria-hidden="true">{volume === 0 ? '🔇' : volume < 0.5 ? '🔉' : '🔊'}</span>
             <input
               type="range"
               min={0}
@@ -781,7 +821,7 @@ function ChatMessageLine({ message, myName }: { message: ChatMessage; myName: st
       <span className="avatar" style={{ background: message.avatarColor }}>
         {message.authorName.slice(0, 2).toUpperCase()}
       </span>
-      <span>
+      <span className="chat-bubble">
         <strong style={{ color: ROLE_COLORS[message.authorRole] }}>{message.authorName}</strong>{' '}
         <span className="muted small">({ROLE_LABEL[message.authorRole]})</span>{' '}
         {parts.map((part, i) =>
