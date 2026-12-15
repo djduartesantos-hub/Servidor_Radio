@@ -890,6 +890,10 @@ export class Orchestrator {
       lastError: rt?.lastError ?? null,
       mount: radio.mount,
       streamUrl: `${this.config.streamPublicBaseUrl}${radio.mount}`,
+      currentTitle: radio.currentTitle,
+      currentArtist: radio.currentArtist,
+      isLive: radio.isLive,
+      listeners: radio.listeners,
       harbor: {
         host: this.config.orchestrator.harborPublicHost,
         port: radio.harborPort,

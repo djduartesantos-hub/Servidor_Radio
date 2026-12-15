@@ -301,6 +301,10 @@ export async function buildApp(
           lastError: 'orquestrador desativado',
           mount: radio.mount,
           streamUrl: `${config.streamPublicBaseUrl}${radio.mount}`,
+          currentTitle: radio.currentTitle,
+          currentArtist: radio.currentArtist,
+          isLive: radio.isLive,
+          listeners: radio.listeners,
           harbor: null,
         };
 

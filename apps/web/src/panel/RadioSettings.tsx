@@ -104,6 +104,8 @@ export default function RadioSettings({
 
   useEffect(() => {
     void loadStream();
+    const timer = setInterval(() => void loadStream(), 5000);
+    return () => clearInterval(timer);
   }, [loadStream]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
@@ -353,9 +355,9 @@ export default function RadioSettings({
         <p className="stream-state">
           {stream ? STATE_LABEL[stream.state] : 'Estado desconhecido'}
           {stream?.lastError ? ` · ${stream.lastError}` : ''}
-          {radio.isLive ? ` · 🎙️ ${radio.liveDjName ?? 'Locutor'} ao vivo` : ''}
-          {radio.currentTitle
-            ? ` · ♫ ${radio.currentArtist ? `${radio.currentArtist} — ` : ''}${radio.currentTitle}`
+          {(stream?.isLive ?? radio.isLive) ? ` · 🎙️ ${radio.liveDjName ?? 'Locutor'} ao vivo` : ''}
+          {(stream?.currentTitle ?? radio.currentTitle)
+            ? ` · ♫ ${(stream?.currentArtist ?? radio.currentArtist) ? `${stream?.currentArtist ?? radio.currentArtist} — ` : ''}${stream?.currentTitle ?? radio.currentTitle}`
             : ''}
         </p>
         <div className="stream-buttons">

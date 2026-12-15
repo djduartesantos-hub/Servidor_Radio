@@ -124,6 +124,11 @@ export interface RadioStreamStatus {
   lastError: string | null;
   mount: string;
   streamUrl: string;
+  /** Música atual (webhook Liquidsoap/poll Icecast), para o painel refrescar. */
+  currentTitle: string | null;
+  currentArtist: string | null;
+  isLive: boolean;
+  listeners: number;
   /** Dados para o locutor ligar ao vivo (só para dono/admin). */
   harbor: { host: string; port: number | null; mount: string; user: string; password: string } | null;
 }

@@ -101,6 +101,15 @@ function Panel({ navigate }: { navigate: (to: string) => void }) {
     else setLoading(false);
   }, []);
 
+  // Painel em tempo real: título/ouvintes/estado refrescam sem recarregar
+  // a página (o título vem do webhook do Liquidsoap via API).
+  useEffect(() => {
+    if (!user) return;
+    const timer = setInterval(() => void load(), 10000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
   if (loading) return <div className="center-screen">A carregar…</div>;
   if (!user) return <Login onDone={load} />;
 
