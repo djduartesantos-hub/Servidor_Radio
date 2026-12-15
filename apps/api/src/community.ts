@@ -30,9 +30,10 @@ export interface ChatIdentity {
   ip: string | null;
 }
 
+// Tons contidos, a condizer com a identidade broadcast (sem saturados).
 const AVATAR_COLORS = [
-  '#1db954', '#e91429', '#f59e0b', '#3b82f6', '#a855f7',
-  '#ec4899', '#14b8a6', '#f97316', '#84cc16', '#06b6d4',
+  '#b3543f', '#8a6d3b', '#5d6d5a', '#4f6272', '#7a5a72',
+  '#96613a', '#64707d', '#7d3b34', '#6b7050', '#546a6a',
 ];
 
 /** Cor estável do avatar a partir do nome. */

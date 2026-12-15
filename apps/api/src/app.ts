@@ -7,6 +7,8 @@ import {
   DEFAULT_RADIO_SETTINGS,
   DEFAULT_ROTATION,
   RESERVED_SLUGS,
+  cleanDisplayText,
+  displayArtist,
   type HealthAlert,
   type HealthReport,
   type NowPlaying,
@@ -351,9 +353,10 @@ export async function buildApp(
     },
     isLive: radio.isLive,
     mode: radio.isLive ? 'live' : 'autodj',
-    djName: radio.liveDjName,
-    title: radio.currentTitle,
-    artist: radio.currentArtist,
+    djName: cleanDisplayText(radio.liveDjName) || null,
+    // Defensivo: registos antigos podem ter entidades HTML gravadas.
+    title: cleanDisplayText(radio.currentTitle) || null,
+    artist: displayArtist(radio.currentArtist),
     coverUrl: radio.currentCoverUrl,
     listeners: radio.listeners,
     bitrateKbps: radio.bitrateKbps,
@@ -1781,7 +1784,80 @@ export async function buildApp(
     const { slug } = req.params as { slug: string };
     const radio = await store.findRadioBySlug(slug);
     if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
-    return { history: await store.listPlayHistory(radio.id, 20) };
+    const entries = await store.listPlayHistory(radio.id, 20);
+    const currentTitle = cleanDisplayText(radio.currentTitle).toLowerCase();
+    const currentArtist = (displayArtist(radio.currentArtist) ?? '').toLowerCase();
+    let skippedCurrent = false;
+    const history = entries
+      .map((entry) => ({
+        ...entry,
+        title: cleanDisplayText(entry.title),
+        artist: displayArtist(entry.artist) ?? '',
+      }))
+      .filter((entry) => {
+        // A faixa em reprodução é registada ao começar; não a repetir
+        // como "última faixa" (remove só a ocorrência mais recente).
+        if (
+          !skippedCurrent &&
+          currentTitle &&
+          entry.title.toLowerCase() === currentTitle &&
+          entry.artist.toLowerCase() === currentArtist
+        ) {
+          skippedCurrent = true;
+          return false;
+        }
+        return true;
+      });
+    return { history };
+  });
+
+  // Ranking público "Mais tocadas": agrega o histórico real de reprodução
+  // (nunca dados inventados); capa do histórico ou da biblioteca.
+  app.get('/public/radios/:slug/top-tracks', async (req, reply) => {
+    const { slug } = req.params as { slug: string };
+    const radio = await store.findRadioBySlug(slug);
+    if (!radio || radio.status !== 'active') return fail(reply, 404, 'rádio não encontrada');
+    const [entries, tracks] = await Promise.all([
+      store.listPlayHistory(radio.id, 500),
+      store.listTracks(radio.id),
+    ]);
+    const coverByKey = new Map<string, string>();
+    for (const track of tracks) {
+      if (!track.coverUrl) continue;
+      const key = `${cleanDisplayText(track.title).toLowerCase()}|${(displayArtist(track.artist) ?? '').toLowerCase()}`;
+      if (!coverByKey.has(key)) coverByKey.set(key, track.coverUrl);
+    }
+    const counts = new Map<
+      string,
+      { title: string; artist: string; plays: number; coverUrl: string | null; lastPlayedAt: string }
+    >();
+    for (const entry of entries) {
+      const title = cleanDisplayText(entry.title);
+      if (!title) continue;
+      const artist = displayArtist(entry.artist) ?? '';
+      const key = `${title.toLowerCase()}|${artist.toLowerCase()}`;
+      const row = counts.get(key) ?? {
+        title,
+        artist,
+        plays: 0,
+        coverUrl: null,
+        lastPlayedAt: entry.playedAt,
+      };
+      row.plays += 1;
+      if (!row.coverUrl && entry.coverUrl) row.coverUrl = entry.coverUrl;
+      if (entry.playedAt > row.lastPlayedAt) row.lastPlayedAt = entry.playedAt;
+      counts.set(key, row);
+    }
+    const topTracks = [...counts.entries()]
+      .sort(([, a], [, b]) => b.plays - a.plays || b.lastPlayedAt.localeCompare(a.lastPlayedAt))
+      .slice(0, 5)
+      .map(([key, row]) => ({
+        title: row.title,
+        artist: row.artist,
+        plays: row.plays,
+        coverUrl: row.coverUrl ?? coverByKey.get(key) ?? null,
+      }));
+    return { topTracks };
   });
 
   // ---------- Webhooks internos (Liquidsoap -> API) ----------

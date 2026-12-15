@@ -14,7 +14,7 @@ import {
 } from './streaming.js';
 import { buildRotationQueue, seededRng } from './library.js';
 import { programmeNowNext } from './commercial.js';
-import { DEFAULT_ROTATION } from '@servidor-radio/shared';
+import { DEFAULT_ROTATION, cleanDisplayText, displayArtist } from '@servidor-radio/shared';
 
 /**
  * Orquestrador de streaming.
@@ -166,7 +166,7 @@ export async function applyMetadata(
   if (event.event === 'live-start') {
     const username = event.djUsername?.trim().toLowerCase() || null;
     const dj = username ? await store.findDjByUsername(radio.id, username) : null;
-    const displayName = dj?.displayName ?? event.djName ?? radio.liveDjName;
+    const displayName = dj?.displayName ?? (cleanDisplayText(event.djName) || null) ?? radio.liveDjName;
     if (username) {
       const open = (await store.listDjSessions(radio.id, 5)).find(
         (s) => !s.endedAt && s.username === username,
@@ -189,8 +189,9 @@ export async function applyMetadata(
     await store.closeOpenDjSession(radio.id, event.djUsername?.trim().toLowerCase() || undefined);
     return store.updateRadio(radio.id, { isLive: false, liveDjName: null });
   }
-  const title = event.title?.trim() || null;
-  const artist = event.artist?.trim() || null;
+  // Liquidsoap/Icecast enviam entidades HTML; gravar já descodificado.
+  const title = cleanDisplayText(event.title) || null;
+  const artist = displayArtist(event.artist);
   if (!title && !artist) return radio;
   // Capa da biblioteca quando a faixa é conhecida (AutoDJ ou locutor).
   let coverUrl = event.coverUrl ?? null;
@@ -198,8 +199,8 @@ export async function applyMetadata(
     const tracks = await store.listTracks(radio.id);
     const match = tracks.find(
       (t) =>
-        t.title.toLowerCase() === title.toLowerCase() &&
-        (!artist || t.artist.toLowerCase() === artist.toLowerCase()) &&
+        cleanDisplayText(t.title).toLowerCase() === title.toLowerCase() &&
+        (!artist || cleanDisplayText(t.artist).toLowerCase() === artist.toLowerCase()) &&
         t.coverUrl,
     );
     coverUrl = match?.coverUrl ?? null;
@@ -215,7 +216,7 @@ export async function applyMetadata(
       radioId: radio.id,
       title,
       artist: artist ?? '',
-      coverUrl: coverUrl ?? radio.currentCoverUrl,
+      coverUrl: coverUrl ?? null,
       wasLive: radio.isLive,
       djName: radio.liveDjName,
     });
@@ -932,22 +933,37 @@ export class Orchestrator {
       }
       const patch: Partial<Radio> = {};
       if (source.listeners !== radio.listeners) patch.listeners = source.listeners;
+      const sourceTitle = cleanDisplayText(source.title) || null;
+      const sourceArtist = displayArtist(source.artist);
       const titleChanged =
-        source.title && (source.title !== radio.currentTitle || source.artist !== radio.currentArtist);
+        sourceTitle &&
+        (sourceTitle !== cleanDisplayText(radio.currentTitle) ||
+          sourceArtist !== displayArtist(radio.currentArtist));
+      let historyCover: string | null = null;
       if (titleChanged) {
-        patch.currentTitle = source.title;
-        patch.currentArtist = source.artist;
+        patch.currentTitle = sourceTitle;
+        patch.currentArtist = sourceArtist;
+        const tracks = await this.store.listTracks(radio.id);
+        const match = tracks.find(
+          (t) =>
+            cleanDisplayText(t.title).toLowerCase() === sourceTitle.toLowerCase() &&
+            (!sourceArtist ||
+              cleanDisplayText(t.artist).toLowerCase() === sourceArtist.toLowerCase()) &&
+            t.coverUrl,
+        );
+        historyCover = match?.coverUrl ?? null;
+        patch.currentCoverUrl = historyCover;
       }
       if (Object.keys(patch).length > 0) {
         const updated = await this.store.updateRadio(radio.id, patch);
         if (updated) this.onNowPlayingChanged?.(updated);
       }
-      if (titleChanged && source.title) {
+      if (titleChanged && sourceTitle) {
         await this.store.addPlayHistory({
           radioId: radio.id,
-          title: source.title,
-          artist: source.artist ?? '',
-          coverUrl: radio.currentCoverUrl,
+          title: sourceTitle,
+          artist: sourceArtist ?? '',
+          coverUrl: historyCover,
           wasLive: radio.isLive,
           djName: radio.liveDjName,
         });

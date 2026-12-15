@@ -1,5 +1,5 @@
 import { isAbsolute, join } from 'node:path';
-import type { Radio, Track } from '@servidor-radio/shared';
+import { cleanDisplayText, displayArtist, type Radio, type Track } from '@servidor-radio/shared';
 
 export interface IcecastOptions {
   hostname: string;
@@ -254,11 +254,15 @@ export function parseStreamTitle(raw: string | null | undefined): {
   artist: string | null;
   title: string | null;
 } {
-  const text = (raw ?? '').trim();
+  // Icecast devolve entidades HTML ("&#127463;"); descodificar já aqui.
+  const text = cleanDisplayText(raw);
   if (!text) return { artist: null, title: null };
   const idx = text.indexOf(' - ');
   if (idx <= 0) return { artist: null, title: text };
-  return { artist: text.slice(0, idx).trim() || null, title: text.slice(idx + 3).trim() || null };
+  return {
+    artist: displayArtist(text.slice(0, idx)),
+    title: cleanDisplayText(text.slice(idx + 3)) || null,
+  };
 }
 
 export interface IcecastSourceStatus {
@@ -297,7 +301,7 @@ export function parseIcecastStatus(payload: unknown): IcecastSourceStatus[] {
       mount,
       listeners: typeof s.listeners === 'number' ? s.listeners : Number(s.listeners ?? 0) || 0,
       title,
-      artist: typeof s.artist === 'string' && s.artist ? s.artist : artist,
+      artist: typeof s.artist === 'string' && s.artist ? displayArtist(s.artist) : artist,
     });
   }
   return out;

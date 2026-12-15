@@ -148,6 +148,14 @@ export interface RadioStreamStatus {
   harbor: { host: string; port: number | null; mount: string; user: string; password: string } | null;
 }
 
+/** Faixa mais tocada da rádio (ranking público, agregado do histórico). */
+export interface PublicTopTrack {
+  title: string;
+  artist: string;
+  plays: number;
+  coverUrl: string | null;
+}
+
 export interface PlayHistoryEntry {
   id: string;
   radioId: string;
@@ -687,4 +695,77 @@ export interface PmBlock {
   userId: string;
   blockedUserId: string;
   createdAt: string;
+}
+
+
+/* ---------- Texto de metadados (Icecast/Liquidsoap) ---------- */
+/*
+ * O Icecast/Liquidsoap devolve frequentemente títulos com entidades HTML
+ * ("Brazilian Latin &#127463;&#127479; x Dembow", "Rock &amp; Roll").
+ * Estas funções descodificam e limpam o texto para apresentação — usadas
+ * no servidor ao gravar metadados e defensivamente no cliente ao mostrar.
+ */
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»',
+  bull: '•', middot: '·', deg: '°', euro: '€', pound: '£', cent: '¢',
+  agrave: 'à', aacute: 'á', acirc: 'â', atilde: 'ã', auml: 'ä',
+  egrave: 'è', eacute: 'é', ecirc: 'ê', euml: 'ë',
+  igrave: 'ì', iacute: 'í', icirc: 'î', iuml: 'ï',
+  ograve: 'ò', oacute: 'ó', ocirc: 'ô', otilde: 'õ', ouml: 'ö',
+  ugrave: 'ù', uacute: 'ú', ucirc: 'û', uuml: 'ü',
+  ccedil: 'ç', ntilde: 'ñ', Agrave: 'À', Aacute: 'Á', Acirc: 'Â',
+  Atilde: 'Ã', Eacute: 'É', Ecirc: 'Ê', Iacute: 'Í', Oacute: 'Ó',
+  Ocirc: 'Ô', Otilde: 'Õ', Uacute: 'Ú', Ccedil: 'Ç', Ntilde: 'Ñ',
+};
+
+/** Descodifica entidades HTML numéricas (decimais/hex) e nomeadas comuns. */
+export function decodeHtmlEntities(text: string): string {
+  let out = text;
+  // Até 3 passagens: cobre dupla codificação ("&amp;#127463;").
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = out.replace(
+      /&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);/g,
+      (whole, body: string) => {
+        if (body.startsWith('#x') || body.startsWith('#X')) {
+          const code = parseInt(body.slice(2), 16);
+          return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+        }
+        if (body.startsWith('#')) {
+          const code = parseInt(body.slice(1), 10);
+          return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+        }
+        return NAMED_HTML_ENTITIES[body] ?? whole;
+      },
+    );
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Limpa texto de faixa para apresentação: descodifica entidades, troca
+ * underscores de nomes de ficheiro por espaços e normaliza espaços.
+ */
+export function cleanDisplayText(text: string | null | undefined): string {
+  if (!text) return '';
+  return decodeHtmlEntities(text)
+    .replace(/_+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—·|]+|[\s\-–—·|]+$/g, '')
+    .trim();
+}
+
+const UNKNOWN_ARTISTS = new Set([
+  'desconhecido', 'artista desconhecido', 'unknown', 'unknown artist',
+  'various artists', 'vários artistas', 'sem artista', 'n/a', '-',
+]);
+
+/** Artista apresentável, ou null quando é "Desconhecido"/vazio. */
+export function displayArtist(text: string | null | undefined): string | null {
+  const cleaned = cleanDisplayText(text);
+  if (!cleaned || UNKNOWN_ARTISTS.has(cleaned.toLowerCase())) return null;
+  return cleaned;
 }
