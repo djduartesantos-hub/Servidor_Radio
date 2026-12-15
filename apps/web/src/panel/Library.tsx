@@ -131,7 +131,7 @@ export default function Library({ radio }: { radio: Radio }) {
       </div>
 
       {tracks.length === 0 ? (
-        <p className="muted">Biblioteca vazia. Faz upload das primeiras músicas para o AutoDJ tocar.</p>
+        <p className="muted empty-state">Biblioteca vazia. Arrasta os primeiros MP3 para a zona acima — o AutoDJ começa a tocar a partir deles e os ouvintes passam a poder pedi-los.</p>
       ) : (
         <div className="table-wrap">
           <table className="data-table">

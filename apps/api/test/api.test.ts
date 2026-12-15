@@ -194,6 +194,57 @@ describe('público: a tocar agora, pedidos e chat', () => {
     });
   });
 
+  it('top-tracks agrega o histórico real, ordena e resolve capa da biblioteca', async () => {
+    const demo = await store.findRadioBySlug('radio-demo');
+    expect(demo).not.toBeNull();
+    const radioId = demo!.id;
+    // Faixa na biblioteca com capa, mas histórico sem capa: capa vem da biblioteca.
+    await store.createTrack({
+      radioId,
+      title: 'Tema Um',
+      artist: 'Artista A',
+      album: null,
+      coverUrl: '/public/radios/radio-demo/covers/tema-um',
+      coverPath: null,
+      filePath: 'tema-um.mp3',
+      originalFilename: null,
+      durationSeconds: 180,
+      sizeBytes: 0,
+      bitrateKbps: null,
+      format: null,
+      contentHash: null,
+    });
+    const play = (title: string, artist: string, coverUrl: string | null = null) =>
+      store.addPlayHistory({ radioId, title, artist, coverUrl, wasLive: false, djName: null });
+    await play('Tema Um', 'Artista A');
+    await play('tema um', 'artista a');
+    await play('Tema Um', 'Artista A');
+    await play('Tema Dois &amp; Companhia', 'Artista B', 'https://exemplo.pt/capa.jpg');
+    await play('Tema Dois & Companhia', 'Artista B');
+    await play('Tema Três', 'Desconhecido');
+
+    const res = await app.inject({ method: 'GET', url: '/public/radios/radio-demo/top-tracks' });
+    expect(res.statusCode).toBe(200);
+    const { topTracks } = JSON.parse(res.body);
+    expect(topTracks[0]).toMatchObject({
+      title: 'Tema Um',
+      artist: 'Artista A',
+      plays: 3,
+      coverUrl: '/public/radios/radio-demo/covers/tema-um',
+    });
+    expect(topTracks[1]).toMatchObject({
+      title: 'Tema Dois & Companhia',
+      artist: 'Artista B',
+      plays: 2,
+      coverUrl: 'https://exemplo.pt/capa.jpg',
+    });
+    expect(topTracks[2]).toMatchObject({ title: 'Tema Três', artist: '', plays: 1, coverUrl: null });
+    expect(topTracks.length).toBeLessThanOrEqual(5);
+
+    const missing = await app.inject({ method: 'GET', url: '/public/radios/nao-existe/top-tracks' });
+    expect(missing.statusCode).toBe(404);
+  });
+
   it('rádio inexistente devolve 404', async () => {
     const res = await app.inject({ method: 'GET', url: '/public/radios/nao-existe/now-playing' });
     expect(res.statusCode).toBe(404);

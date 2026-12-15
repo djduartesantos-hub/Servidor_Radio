@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   BITRATE_OPTIONS,
+  cleanDisplayText,
+  displayArtist,
   type PageTemplate,
   type Radio,
   type RadioStreamStatus,
@@ -483,8 +485,8 @@ export default function RadioSettings({
           {stream ? STATE_LABEL[stream.state] : 'Estado desconhecido'}
           {stream?.lastError ? ` · ${stream.lastError}` : ''}
           {(stream?.isLive ?? radio.isLive) ? ` · ${radio.liveDjName ?? 'Locutor'} ao vivo` : ''}
-          {(stream?.currentTitle ?? radio.currentTitle)
-            ? ` · ${(stream?.currentArtist ?? radio.currentArtist) ? `${stream?.currentArtist ?? radio.currentArtist} — ` : ''}${stream?.currentTitle ?? radio.currentTitle}`
+          {cleanDisplayText(stream?.currentTitle ?? radio.currentTitle)
+            ? ` · ${displayArtist(stream?.currentArtist ?? radio.currentArtist) ? `${displayArtist(stream?.currentArtist ?? radio.currentArtist)} — ` : ''}${cleanDisplayText(stream?.currentTitle ?? radio.currentTitle)}`
             : ''}
         </p>
         <div className="stream-buttons">

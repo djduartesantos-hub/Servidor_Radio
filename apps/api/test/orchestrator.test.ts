@@ -2,7 +2,7 @@ import { mkdtemp, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { Radio } from '@servidor-radio/shared';
+import { cleanDisplayText, decodeHtmlEntities, displayArtist, type Radio } from '@servidor-radio/shared';
 import { buildApp } from '../src/app.js';
 import { hashPassword } from '../src/auth.js';
 import { loadConfig, type Config } from '../src/config.js';
@@ -526,8 +526,25 @@ describe('API de controlo e webhook', () => {
     const history = JSON.parse(
       (await app.inject({ method: 'GET', url: '/public/radios/radio-api/history' })).body,
     );
-    expect(history.history).toHaveLength(1);
-    expect(history.history[0].title).toBe('Maré Alta');
+    // A faixa em reprodução não se repete no histórico recente.
+    expect(history.history).toHaveLength(0);
+    // Faixa seguinte com entidades HTML: now-playing descodificado e a
+    // anterior passa a aparecer no histórico.
+    await hook({
+      slug: 'radio-api', event: 'metadata',
+      title: 'Brazilian Latin &#127463;&#127479; x Dembow', artist: 'Algu&#233;m',
+    });
+    now = JSON.parse(
+      (await app.inject({ method: 'GET', url: '/public/radios/radio-api/now-playing' })).body,
+    );
+    expect(now.title).toContain('Brazilian Latin');
+    expect(now.title).not.toContain('&#');
+    expect(now.artist).toBe('Alguém');
+    const history2 = JSON.parse(
+      (await app.inject({ method: 'GET', url: '/public/radios/radio-api/history' })).body,
+    );
+    expect(history2.history).toHaveLength(1);
+    expect(history2.history[0].title).toBe('Maré Alta');
 
     await hook({ slug: 'radio-api', event: 'live-start', djName: 'DJ Duarte' });
     now = JSON.parse(
@@ -541,5 +558,35 @@ describe('API de controlo e webhook', () => {
     );
     expect(now.isLive).toBe(false);
     expect(now.mode).toBe('autodj');
+  });
+});
+
+
+describe('decode de entidades HTML nos metadados', () => {
+  it('descodifica numéricas decimais (bandeiras do Icecast)', () => {
+    expect(decodeHtmlEntities('Brazilian Latin &#127463;&#127479; x Dembow')).toBe(
+      'Brazilian Latin \u{1F1E7}\u{1F1F7} x Dembow',
+    );
+  });
+  it('descodifica hex e nomeadas comuns', () => {
+    expect(decodeHtmlEntities('Rock &amp; Roll &#x2014; M&#250;sica &ccedil;')).toBe(
+      'Rock & Roll — Música ç',
+    );
+    expect(decodeHtmlEntities('&quot;Ao vivo&quot; &lt;agora&gt;')).toBe('"Ao vivo" <agora>');
+  });
+  it('descodifica dupla codificação e deixa entidades desconhecidas', () => {
+    expect(decodeHtmlEntities('&amp;#127463;')).toBe('\u{1F1E7}');
+    expect(decodeHtmlEntities('&naoexiste;')).toBe('&naoexiste;');
+  });
+  it('limpa underscores e esconde artista desconhecido', () => {
+    expect(cleanDisplayText('PROMO_LATIN _ AFRO_MIX')).toBe('PROMO LATIN AFRO MIX');
+    expect(displayArtist('Artista desconhecido')).toBeNull();
+    expect(displayArtist('&#67;arlos')).toBe('Carlos');
+  });
+  it('parseStreamTitle descodifica título do Icecast', () => {
+    expect(parseStreamTitle('Algu&#233;m - Tema &amp; Tal')).toEqual({
+      artist: 'Alguém',
+      title: 'Tema & Tal',
+    });
   });
 });

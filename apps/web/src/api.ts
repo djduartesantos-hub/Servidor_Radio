@@ -11,6 +11,7 @@ import type {
   LibraryUsage,
   NowPlaying,
   PlaylistWithTracks,
+  PublicTopTrack,
   PublicTrack,
   Radio,
   RadioSettings,
@@ -138,6 +139,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  topTracks: (slug: string) =>
+    request<{ topTracks: PublicTopTrack[] }>(`/public/radios/${slug}/top-tracks`),
   team: (slug: string) =>
     request<{
       team: {
