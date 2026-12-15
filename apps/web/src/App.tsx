@@ -78,6 +78,9 @@ const TEMPLATE_NAMES: Record<PageTemplate, string> = {
   classico: 'Frequência',
   neon: 'Palco',
   claro: 'Revista',
+  pop: 'Pop',
+  dance: 'Dance',
+  noticias: 'Notícias',
 };
 
 /** Equalizador decorativo em CSS (barras animadas), sem imagens externas. */
@@ -647,9 +650,25 @@ const SECTION_LABELS: Record<
   classico: { chat: 'Conversa com a rádio', requests: 'Peça a sua música', history: 'O que já passou', team: 'As vozes da casa', schedule: 'Programação', top: 'As mais tocadas' },
   neon: { chat: 'A pista fala', requests: 'Pede o próximo tema', history: 'Já bateu', team: 'Quem comanda', schedule: 'Cartaz da semana', top: 'Top da pista' },
   claro: { chat: 'Cartas dos ouvintes', requests: 'Discos pedidos', history: 'Arquivo sonoro', team: 'Redação e vozes', schedule: 'Programação da semana', top: 'Os discos mais tocados' },
+  pop: { chat: 'Chat da rádio', requests: 'Pedir música', history: 'Últimas faixas', team: 'Locutores', schedule: 'Programação', top: 'Mais tocadas' },
+  dance: { chat: 'Chat da pista', requests: 'Pede o teu tema', history: 'Últimos temas', team: 'DJs e locutores', schedule: 'Programação', top: 'Top dance' },
+  noticias: { chat: 'Participação dos ouvintes', requests: 'Pedidos e dedicatórias', history: 'Últimas emissões', team: 'Equipa de antena', schedule: 'Grelha de programas', top: 'Mais ouvidas' },
 };
 
 /* ---------- Heroes da página pública: 4 identidades, 4 estruturas ---------- */
+
+interface PublicSchedule {
+  now: { title: string; startTime: string; endTime: string } | null;
+  next: { title: string; dayOfWeek: number; startTime: string } | null;
+  programmes: {
+    id: string;
+    dayOfWeek: number;
+    startTime: string;
+    endTime: string;
+    title: string;
+    djName: string | null;
+  }[];
+}
 
 interface HeroProps {
   now: NowPlaying;
@@ -658,6 +677,8 @@ interface HeroProps {
   connected: boolean;
   onToggle: () => void;
   onVolume: (value: number) => void;
+  schedule?: PublicSchedule | null;
+  team?: { displayName: string }[];
 }
 
 /**
@@ -986,11 +1007,166 @@ function HeroRevista(props: HeroProps) {
   );
 }
 
+
+/** POP — app de música jovem: capa grande, um acento, listas limpas. */
+function HeroPop(props: HeroProps) {
+  const { now, playing } = props;
+  return (
+    <section className={`player-card hero hero-pop${playing ? ' playing' : ''}`}>
+      <div className="pop-top">
+        <span className="pop-eyebrow">Rádio</span>
+        <LivePills now={now} playing={playing} />
+      </div>
+      <div className="pop-grid">
+        <CoverArt now={now} className="pop-cover" />
+        <div className="pop-body">
+          <p className="pop-radio">{now.radio.name}</p>
+          {now.radio.description && <p className="pop-desc">{now.radio.description}</p>}
+          <span className="pop-now-label">{now.isLive ? 'Ao vivo agora' : 'A tocar agora'}</span>
+          <TrackHeading now={now} titleClass="pop-title" artistClass="pop-artist" />
+          <div className="pop-controls">
+            <PlayButton {...props} className="play-pop" />
+            <a className="pop-secondary" href="#pedidos">
+              Pedir música
+            </a>
+            <VolumeControl {...props} />
+          </div>
+          <p className="pop-meta">
+            {playing ? 'A ouvir em direto' : 'Carrega play para ouvir'} · {now.bitrateKbps} kbps
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Waveform decorativa do Dance: barras com alturas fixas, animam a tocar. */
+function Waveform({ playing }: { playing: boolean }) {
+  const heights = [38, 62, 45, 80, 55, 95, 70, 42, 88, 60, 100, 52, 76, 44, 92, 66, 48, 84, 58, 72, 40, 90, 64, 50];
+  return (
+    <div className={`dance-wave${playing ? ' active' : ''}`} aria-hidden="true">
+      {heights.map((h, i) => (
+        <span key={i} style={{ height: `${h}%`, animationDelay: `${(i % 8) * 0.09}s` }} />
+      ))}
+    </div>
+  );
+}
+
+/** DANCE — clube noturno utilizável: glow contido, waveform, vidro escuro. */
+function HeroDance(props: HeroProps) {
+  const { now, playing } = props;
+  return (
+    <section className={`player-card hero hero-dance${playing ? ' playing' : ''}`}>
+      <div className="dance-top">
+        <span className="dance-eyebrow">
+          {now.isLive ? `Ao vivo${now.djName ? ` · ${cleanDisplayText(now.djName)}` : ''}` : 'Dance · AutoDJ'}
+        </span>
+        <LivePills now={now} playing={playing} />
+      </div>
+      <div className="dance-grid">
+        <CoverArt now={now} className="dance-cover" />
+        <div className="dance-body">
+          <p className="dance-radio">{now.radio.name}</p>
+          <TrackHeading now={now} titleClass="dance-title" artistClass="dance-artist" />
+          <Waveform playing={playing} />
+          <div className="dance-controls">
+            <PlayButton {...props} className="play-dance" />
+            <VolumeControl {...props} />
+            <span className="dance-meta">{now.bitrateKbps} kbps · {now.listeners} na pista</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** NOTÍCIAS — portal talk: masthead, faixa ao vivo, grelha em destaque. */
+function HeroNoticias(props: HeroProps) {
+  const { now, playing, schedule, team } = props;
+  const today = new Date().toLocaleDateString('pt-PT', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  });
+  const tickerParts = [
+    now.isLive
+      ? `Ao vivo${now.djName ? ` com ${cleanDisplayText(now.djName)}` : ''}`
+      : 'Emissão contínua',
+    schedule?.now ? `Agora: ${schedule.now.title} (${schedule.now.startTime}–${schedule.now.endTime})` : null,
+    schedule?.next
+      ? `A seguir: ${schedule.next.title} (${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][schedule.next.dayOfWeek]} ${schedule.next.startTime})`
+      : null,
+    cleanDisplayText(now.title) ? `A tocar: ${cleanDisplayText(now.title)}` : null,
+  ].filter(Boolean) as string[];
+  const programmes = (schedule?.programmes ?? []).slice(0, 4);
+  return (
+    <section className={`player-card hero hero-noticias${playing ? ' playing' : ''}`}>
+      <div className="noticias-dateline">
+        <span>{today}</span>
+        <span>{now.listeners} {now.listeners === 1 ? 'ouvinte' : 'ouvintes'} agora</span>
+      </div>
+      <div className="noticias-masthead">
+        {now.radio.logoUrl && <img src={now.radio.logoUrl} alt="" />}
+        <div>
+          <p className="noticias-name">{now.radio.name}</p>
+          {now.radio.description && <p className="noticias-desc">{now.radio.description}</p>}
+        </div>
+      </div>
+      <div className="noticias-livebar" role="status">
+        <span className="noticias-live-badge">{now.isLive ? 'AO VIVO' : 'EM EMISSÃO'}</span>
+        <span className="noticias-ticker">
+          <span className="noticias-ticker-track">
+            <span>{tickerParts.join('  ·  ')}</span>
+            <span aria-hidden="true">{tickerParts.join('  ·  ')}</span>
+          </span>
+        </span>
+      </div>
+      <div className="noticias-grid">
+        <div className="noticias-main">
+          <span className="noticias-kicker">{now.isLive ? 'Em direto' : 'Agora na emissão'}</span>
+          <TrackHeading now={now} titleClass="noticias-title" artistClass="noticias-artist" />
+          <div className="noticias-player">
+            <PlayButton {...props} className="play-noticias" />
+            <span className="noticias-player-label">
+              {playing ? 'A ouvir a emissão' : 'Ouvir a emissão'}
+            </span>
+            <VolumeControl {...props} />
+          </div>
+          <LivePills now={now} playing={playing} />
+        </div>
+        <CoverArt now={now} className="noticias-cover" />
+      </div>
+      {(programmes.length > 0 || (team && team.length > 0)) && (
+        <div className="noticias-cards">
+          {programmes.map((programme) => (
+            <article className="noticias-card" key={programme.id}>
+              <span className="noticias-card-time">
+                {['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'][programme.dayOfWeek]}{' '}
+                {programme.startTime}–{programme.endTime}
+              </span>
+              <strong>{programme.title}</strong>
+              {programme.djName && <span>com {programme.djName}</span>}
+            </article>
+          ))}
+          {programmes.length === 0 &&
+            team?.slice(0, 4).map((dj) => (
+              <article className="noticias-card" key={dj.displayName}>
+                <span className="noticias-card-time">Equipa de antena</span>
+                <strong>{dj.displayName}</strong>
+              </article>
+            ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 const HEROES: Record<PageTemplate, (props: HeroProps) => React.ReactElement> = {
   imersivo: HeroEstudio,
   classico: HeroFrequencia,
   neon: HeroPalco,
   claro: HeroRevista,
+  pop: HeroPop,
+  dance: HeroDance,
+  noticias: HeroNoticias,
 };
 
 function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) => void }) {
@@ -1059,11 +1235,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
     api.topTracks(slug).then((r) => setTopTracks(r.topTracks)).catch(() => undefined);
   }, [slug, now?.title, now?.artist]);
 
-  const [schedule, setSchedule] = useState<{
-    now: { title: string; startTime: string; endTime: string } | null;
-    next: { title: string; dayOfWeek: number; startTime: string } | null;
-    programmes: { id: string; dayOfWeek: number; startTime: string; endTime: string; title: string; djName: string | null }[];
-  } | null>(null);
+  const [schedule, setSchedule] = useState<PublicSchedule | null>(null);
   useEffect(() => {
     api.schedule(slug).then(setSchedule).catch(() => undefined);
   }, [slug, now?.title]);
@@ -1120,7 +1292,14 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
   const currentTitleKey = cleanDisplayText(now.title).toLowerCase();
   const currentArtistKey = (displayArtist(now.artist) ?? '').toLowerCase();
   let skippedCurrent = false;
+  let lastHistoryKey = '';
   const recentHistory = history.filter((entry) => {
+    // Mesma faixa repetida em entradas consecutivas (registos antigos
+    // duplicados): mostrar uma só vez.
+    const entryKey = `${cleanDisplayText(entry.title).toLowerCase()}|${(displayArtist(entry.artist) ?? '').toLowerCase()}`;
+    if (entryKey === lastHistoryKey) return false;
+    lastHistoryKey = entryKey;
+
     if (
       !skippedCurrent &&
       currentTitleKey &&
@@ -1159,6 +1338,8 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
           setVolume(value);
           if (audioRef.current) audioRef.current.volume = value;
         }}
+        schedule={schedule}
+        team={team}
       />
       <audio ref={audioRef} preload="none" />
       <div className="public-grid">
@@ -1385,12 +1566,37 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
   );
 }
 
-function ChatMessageLine({ message, myName }: { message: ChatMessage; myName: string }) {
+/** Texto de sistema limpo: sem emoji inicial nem artista vazio/desconhecido. */
+function cleanSystemText(body: string): string {
+  return cleanDisplayText(body)
+    .replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '')
+    .replace(
+      /(A tocar agora:|Pedido de [^:]+:)\s*(artista desconhecido|desconhecido|unknown artist)?\s*[—-]\s*/i,
+      '$1 ',
+    )
+    .trim();
+}
+
+function ChatMessageLine({
+  message,
+  myName,
+  collapsedCount = 0,
+}: {
+  message: ChatMessage;
+  myName: string;
+  collapsedCount?: number;
+}) {
   if (message.isSystem) {
-    // Mensagens do sistema: linha discreta, sem avatar nem etiqueta de cargo.
+    // Mensagens do sistema: linha discreta única, truncada com ellipsis.
+    const text = cleanSystemText(message.body);
     return (
-      <p className="chat-line system">
-        <span className="system-text">{cleanDisplayText(message.body)}</span>
+      <p className="chat-line system" title={text}>
+        <span className="system-text">{text}</span>
+        {collapsedCount > 0 && (
+          <span className="system-collapsed" title={`${collapsedCount} avisos anteriores agrupados`}>
+            +{collapsedCount}
+          </span>
+        )}
       </p>
     );
   }
@@ -1478,23 +1684,31 @@ function ChatBox({
             {realtime.messages.length === 0 && (
               <p className="muted empty-state">A sala está a aquecer. Sê o primeiro a falar!</p>
             )}
-            {realtime.messages
-              .filter(
-                (message, i, all) =>
-                  !(
-                    message.isSystem &&
-                    i > 0 &&
-                    all[i - 1].isSystem &&
-                    all[i - 1].body === message.body
-                  ),
-              )
-              .map((message) => (
+            {(() => {
+              // Avisos automáticos consecutivos ("A tocar agora"…) colapsam
+              // numa linha única — a mais recente, com contagem dos restantes
+              // — para não enterrarem as mensagens reais. Nada é apagado.
+              const collapsed: { message: ChatMessage; hidden: number }[] = [];
+              for (const message of realtime.messages) {
+                const last = collapsed[collapsed.length - 1];
+                if (message.isSystem && last?.message.isSystem) {
+                  collapsed[collapsed.length - 1] = {
+                    message,
+                    hidden: last.hidden + 1,
+                  };
+                } else {
+                  collapsed.push({ message, hidden: 0 });
+                }
+              }
+              return collapsed.map(({ message, hidden }) => (
                 <ChatMessageLine
                   key={message.id}
                   message={message}
                   myName={realtime.you?.name ?? name}
+                  collapsedCount={hidden}
                 />
-              ))}
+              ));
+            })()}
           </div>
           {realtime.error && <p className="error small">{realtime.error}</p>}
           {showEmojis && (
@@ -1600,7 +1814,7 @@ function RequestBox({
   );
 
   return (
-    <section className="panel-card">
+    <section className="panel-card" id="pedidos">
       <h2>{heading}</h2>
       {!requestsEnabled ? (
         <p className="muted empty-state">
