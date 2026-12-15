@@ -1342,10 +1342,10 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
         team={team}
       />
       <audio ref={audioRef} preload="none" />
-      <div className="public-grid">
+      <div className={`public-grid layout-${template}`}>
         <section className="info-stack">
         {team.length > 0 && (
-          <div className="history">
+          <div className="history sec sec-team">
             <h2>{labels.team}</h2>
             <ul>
               {team.map((dj) => (
@@ -1376,7 +1376,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
           </div>
         )}
         {schedule && schedule.programmes.length > 0 && (
-          <div className="history">
+          <div className="history sec sec-schedule">
             <h2>{labels.schedule}</h2>
             <p className="muted">
               Agora: <strong>{schedule.now ? schedule.now.title : 'AutoDJ'}</strong>
@@ -1406,7 +1406,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
           </div>
         )}
         {recentHistory.length === 0 && (
-          <div className="history">
+          <div className="history sec sec-history">
             <h2>{labels.history}</h2>
             <p className="muted empty-state">
               Ainda não há faixas anteriores nesta sessão — o que tocar a seguir
@@ -1415,10 +1415,10 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
           </div>
         )}
         {recentHistory.length > 0 && (
-          <div className="history">
+          <div className="history sec sec-history">
             <h2>{labels.history}</h2>
             <ul>
-              {recentHistory.slice(0, 8).map((entry) => (
+              {recentHistory.slice(0, 5).map((entry) => (
                 <li key={entry.id}>
                   {resolveCoverUrl(entry.coverUrl) ? (
                     <img src={resolveCoverUrl(entry.coverUrl)!} alt="" />
@@ -1448,7 +1448,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             </ul>
           </div>
         )}
-        <div className="history top-tracks">
+        <div className="history top-tracks sec sec-top">
           <h2>{labels.top}</h2>
           {topTracks.length === 0 ? (
             <p className="muted empty-state">
@@ -1457,8 +1457,7 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             </p>
           ) : (
             <ol className="top-list-public">
-              {topTracks.map((track, index) => {
-                const max = topTracks[0]?.plays ?? 1;
+              {topTracks.slice(0, 5).map((track, index) => {
                 return (
                   <li key={`${track.artist}|${track.title}`}>
                     <span className="top-rank" aria-hidden="true">{index + 1}</span>
@@ -1480,15 +1479,6 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
                       {displayArtist(track.artist) && (
                         <span className="muted">{displayArtist(track.artist)}</span>
                       )}
-                      <span className="top-bar" aria-hidden="true">
-                        <i style={{ width: `${Math.max(8, Math.round((track.plays / max) * 100))}%` }} />
-                      </span>
-                    </span>
-                    <span
-                      className="top-plays"
-                      title={`${track.plays} ${track.plays === 1 ? 'reprodução' : 'reproduções'}`}
-                    >
-                      {track.plays}×
                     </span>
                   </li>
                 );
@@ -1510,12 +1500,14 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
             chatEnabled={now.chatEnabled}
             heading={labels.chat}
           />
+          <div className="sec sec-pm">
           <PrivateMessages
             radio={{ id: now.radio.id, slug } as Radio}
             presence={realtime.presence}
             liveMessages={realtime.pmMessages}
             unread={realtime.pmUnread}
           />
+          </div>
           <RequestBox
             slug={slug}
             name={name}
@@ -1660,7 +1652,7 @@ function ChatBox({
   };
 
   return (
-    <section className="panel-card chat">
+    <section className="panel-card chat sec sec-chat">
       <h2>{heading}</h2>
       {!chatEnabled ? (
         <p className="muted empty-state">
@@ -1814,7 +1806,7 @@ function RequestBox({
   );
 
   return (
-    <section className="panel-card" id="pedidos">
+    <section className="panel-card sec sec-requests" id="pedidos">
       <h2>{heading}</h2>
       {!requestsEnabled ? (
         <p className="muted empty-state">
@@ -1829,7 +1821,7 @@ function RequestBox({
             onChange={(e) => setQuery(e.target.value)}
           />
           <ul className="library-results">
-            {results.slice(0, 8).map((track) => (
+            {results.slice(0, 5).map((track) => (
               <li key={track.id}>
                 <button
                   type="button"
