@@ -1434,7 +1434,9 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
                   <span className="history-text">
                     <strong title={cleanDisplayText(entry.title)}>{cleanDisplayText(entry.title)}</strong>
                     {displayArtist(entry.artist) && (
-                      <span className="muted"> · {displayArtist(entry.artist)}</span>
+                      <span className="muted" title={displayArtist(entry.artist)!}>
+                        {' '}· {displayArtist(entry.artist)}
+                      </span>
                     )}
                   </span>
                   <span className="muted small history-time">
@@ -1477,7 +1479,9 @@ function PublicRadio({ slug, navigate }: { slug: string; navigate: (to: string) 
                         {cleanDisplayText(track.title)}
                       </strong>
                       {displayArtist(track.artist) && (
-                        <span className="muted">{displayArtist(track.artist)}</span>
+                        <span className="muted" title={displayArtist(track.artist)!}>
+                          {displayArtist(track.artist)}
+                        </span>
                       )}
                     </span>
                   </li>
@@ -1840,9 +1844,13 @@ function RequestBox({
                     </span>
                   )}
                   <span className="history-text">
-                    <strong>{cleanDisplayText(track.title)}</strong>
+                    <strong title={cleanDisplayText(track.title)}>
+                      {cleanDisplayText(track.title)}
+                    </strong>
                     {displayArtist(track.artist) && (
-                      <span className="muted"> · {displayArtist(track.artist)}</span>
+                      <span className="muted" title={displayArtist(track.artist)!}>
+                        {' '}· {displayArtist(track.artist)}
+                      </span>
                     )}
                   </span>
                 </button>

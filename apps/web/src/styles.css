@@ -2977,3 +2977,102 @@ input[type="checkbox"] { min-height: 0; }
   .public .sec-chat h2::before { animation: none; }
   .public .sec:hover, .public .play:hover { transform: none; }
 }
+
+/* ============================================================
+   CORREÇÃO OVERFLOW 2026-12-16 (auditoria completa, 7 modelos)
+   Causas-raiz encontradas ao vivo (Estúdio, desktop):
+   1. .stack-form/.library-results eram grelhas sem colunas
+      definidas: a coluna implícita "auto" dimensionava-se pelo
+      min-content do título mais longo (nowrap ~70 caracteres),
+      e pesquisa/linhas/dedicatória/botão (width:100%) vazavam
+      para fora do painel de pedidos (~415px).
+   2. A regra tardia `.public, .hero, .public-grid, … {
+      max-width: 100% }` anulava o max-width:1240px do hero:
+      hero a ~1835px contra conteúdo a ~1280px, desalinhados.
+   3. Nas listas compactas o artista tinha flex:1 (basis 0) e o
+      título ficava com a linha toda: artista sempre escondido.
+   Regra da casa a partir daqui: grelha de uma coluna é sempre
+   minmax(0, 1fr) e filhos flex/grid levam min-width: 0.
+   ============================================================ */
+
+/* --- 1. hero alinhado com a coluna de conteúdo de cada modelo
+   (--page-width tem de acompanhar o max-width de .layout-*) --- */
+.public.template-pop { --page-width: 920px; }
+.public.template-classico { --page-width: 880px; }
+.public.template-claro { --page-width: 1020px; }
+.public.template-dance { --page-width: 1280px; }
+.public.template-noticias { --page-width: 1280px; }
+.public.template-imersivo { --page-width: 1280px; }
+.public.template-neon { --page-width: 1200px; }
+.public .hero, .public .preview-banner {
+  max-width: var(--page-width, 1240px);
+  margin-left: auto; margin-right: auto;
+}
+/* Palco: sombra deslocada precisa de margem, sem passar dos 1200px */
+.public.template-neon .hero { width: min(1200px, calc(100% - 14px)); }
+
+/* --- 2. grelhas de uma coluna nunca dimensionadas pelo conteúdo --- */
+.stack-form, .stack, .edit-card, .stream-controls,
+.library-results, .history ul, .top-list-public,
+.request-queue ul, .request-list, .playlist-entries,
+.top-list, .alerts ul, .event-list,
+.chat-messages, .console-module, .tuner-controls,
+.pop-body, .dance-body, .noticias-main, .noticias-card,
+.sticky-text {
+  grid-template-columns: minmax(0, 1fr);
+}
+.stack-form > *, .library-results > li, .request-queue li,
+.form-grid > label, .chat-line {
+  min-width: 0; max-width: 100%;
+}
+.top-list li > *, .alerts li, .event-list li {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.public .sec input, .public .sec select, .public .sec textarea,
+.public .sec button {
+  max-width: 100%;
+}
+/* botão de pedido com título longo escolhido: parte, não vaza */
+.public .sec-requests button.primary { overflow-wrap: anywhere; }
+.public .library-results button { min-width: 0; }
+/* PM em coluna estreita: select com nome longo não empurra a grelha */
+.public .sec-pm label, .public .sec-pm select { min-width: 0; }
+/* títulos de secção e linhas equipa/grelha com palavras longas */
+.public .sec h2 { min-width: 0; overflow-wrap: anywhere; }
+.public .sec-team li > span:last-child,
+.public .sec-schedule li > span:last-child,
+.public .sec-schedule > p { overflow-wrap: anywhere; }
+/* cartões Notícias: auto-fit sem mínimo fixo maior que o ecrã */
+.noticias-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+}
+/* heroes em mobile: coluna única também com teto minmax(0,…) */
+@media (max-width: 900px) {
+  .palco-grid, .revista-article { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .console-grid, .tuner-body { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* --- 3. listas compactas: título e artista partilham a linha
+   (shrink proporcional; nenhum fica a zero) --- */
+.public .history-text strong, .public .top-text strong,
+.public .history-text .muted, .public .top-text .muted {
+  flex: 0 1 auto; min-width: 0;
+}
+
+/* --- 4. chat protagonista sem vazio morto: altura mantém-se,
+   mensagens ancoradas em baixo (junto ao formulário, como um
+   chat a sério) e fundo com textura da cor do modelo.
+   margin-top:auto no primeiro filho: com muitas mensagens a
+   margem colapsa a 0 e o scroll continua a chegar ao topo. --- */
+.public .sec-chat .chat-messages {
+  display: flex; flex-direction: column;
+  background-image:
+    radial-gradient(560px 300px at 50% -80px,
+      color-mix(in srgb, var(--vibe) 16%, transparent), transparent 70%),
+    radial-gradient(color-mix(in srgb, var(--vibe) 10%, transparent) 1px, transparent 1.4px);
+  background-size: auto, 22px 22px;
+}
+.public .sec-chat .chat-messages > :first-child { margin-top: auto; }
+.public .sec-chat .chat-messages > .empty-state:only-child { margin: auto; }
